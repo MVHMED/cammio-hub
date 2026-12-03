@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=8";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=8";
+import { T, EV, TOURS } from "./i18n.js?v=9";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=9";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -99,6 +99,7 @@ const A = {
   setStage: (v, s) => run(async () => { await api.updVideo(v.id, { stage: s, pub: s, pending: null, ...(s === 7 ? { rs: null } : {}) }); await api.log("stage_ok", { video: v.id, params: { stage: s } }); }),
   assign: (p, ed) => run(async () => { await api.updProject(p.id, { status: "active", editor: ed }); await api.markVideosNew(p.id); await api.loadAll(); await api.log("assigned", { project: p.id }); set({ panel: null }); toast("✓"); }),
   ping: v => run(async () => { await api.log("ask_status", { video: v.id }); toast(t("asked")); }),
+  taskToClient: (x, vid) => run(async () => { const v = V(vid); if (!v || !x.resLink) throw new Error(t("needLink")); const round = (v.round || 0) + 1; await api.addApprovedDelivery(v.id, round, x.resLink, x.editor); await api.updVideo(v.id, { stage: 6, pub: 6, round, link: x.resLink, rs: "awaiting", pending: null }); await api.log("draft_ok", { video: v.id, params: { round } }); if (!tDone(x)) await api.updTask(x.id, { stage: Math.max(1, x.stages.length) }); await api.loadAll(); toast("✓"); }),
   pingTask: x => run(async () => { await api.log("task_ping", { task: x.id }); toast(t("asked")); }),
   // client
   reviewNotes: v => run(async () => { await api.updVideo(v.id, { rs: "notes" }); await api.log("review_notes", { video: v.id }); toast(t("sent")); }),
@@ -439,6 +440,9 @@ function linkify(s) { return String(s).split(/(https?:\/\/[^\s]+)/g).map(x => (/
 function TaskPanel({ id }) {
   const x = TK(id); if (!x) return html`<${PanelHead} title="—" />`;
   const r = myRole(), [link, setLink] = useState(""), [fin, setFin] = useState(false);
+  const open = r === "admin" ? db.videos.filter(v => { const p = P(v.project); return p && p.status === "active" && v.stage < 6 && !v.pending; }).sort((a, b) => (a.project === b.project ? a.n - b.n : 0)) : [];
+  const num = (String(x.title).match(/\d+/) || [])[0], guess = open.find(v => String(v.n) === num);
+  const [vid, setVid] = useState(guess ? guess.id : "");
   useEffect(() => { if (r === "editor" && x.isNew) api.updTask(x.id, { isNew: false }).catch(() => {}); }, [id]);
   const n = Math.max(1, x.stages.length);
   return html`<${PanelHead} title=${x.title} sub=${t("task") + (r === "admin" ? " · " + nm(x.editor) : "")} chips=${html`<${Chip} k=${tDone(x) ? "k" : ""}>${tDone(x) ? t("done") : x.stages[x.stage] || t("task")}<//><${Chip}>${t("due")} ${fd(x.due)}<//>${isLateT(x) ? html`<${Chip} k="r">${t("late")}<//>` : ""}`} />
@@ -446,6 +450,7 @@ function TaskPanel({ id }) {
       <div class="steps">${Array.from({ length: n }, (_, i) => html`<span class=${i < x.stage ? "on" : i === x.stage ? "cur" : ""}></span>`)}</div>
       ${x.stages.length ? html`<div class="stagepick">${x.stages.map((s, i) => html`<button disabled=${r !== "editor" || i < x.stage} class=${i === x.stage ? "nextst" : i < x.stage ? "passed" : ""} onClick=${() => A.taskStage(x, i + 1)}>${s}</button>`)}</div>` : ""}
       ${r === "editor" && !tDone(x) ? html`<div class="next"><div class="next-h">${t("deliver")}</div><div class="dform"><a class="btn line sm" href=${UPLOAD_URL} target="_blank" rel="noopener">${t("step1")} ↗</a><input placeholder=${t("linkPh")} value=${link} onInput=${e => setLink(e.target.value)} dir="ltr" /><label class="row chk"><input type="checkbox" checked=${fin} onChange=${e => setFin(e.target.checked)} /> ${t("finishedTask")}</label><button class="btn" onClick=${() => A.taskDeliver(x, link, fin)}>${t("sendToCammio")}</button></div></div>` : ""}
+      ${r === "admin" && x.resLink && !db.videos.some(v => v.link === x.resLink) ? html`<div class="next y"><div class="next-h">${t("approveSend")}</div><label>${t("toVideo")}</label><div class="row"><select value=${vid} onChange=${e => setVid(e.target.value)}><option value="">—</option>${open.map(v => html`<option value=${v.id}>${vfull(v)}</option>`)}</select><button class="btn" disabled=${!vid} onClick=${() => A.taskToClient(x, vid)}>${t("approveSend")}</button></div></div>` : ""}
       ${r === "admin" ? html`<div class="acts"><button class="btn line sm" onClick=${() => set({ sheet: { type: "task", id: x.id } })}>${t("edit")}</button><button class="btn line sm" onClick=${() => A.pingTask(x)}>${t("askEditor")}</button></div>` : ""}
       <dl class="kv">${x.resLink ? html`<dt>${t("delivery")}</dt><dd><${ExtLink} href=${x.resLink} /></dd>` : ""}${x.link ? html`<dt>${t("material")}</dt><dd><${ExtLink} href=${cleanUrl(x.link)} /></dd>` : ""}${x.notes ? html`<dt>${t("details")}</dt><dd class="pre">${linkify(x.notes)}</dd>` : ""}</dl>
       <h4 class="sub-h">${t("pActivity")}</h4><${Activity} filter=${e => e.task === x.id} />
