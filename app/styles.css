@@ -291,3 +291,6 @@ input:focus,select:focus,textarea:focus{border-color:rgba(0,0,0,.25);box-shadow:
 .owner-row{background:var(--card);border-radius:12px;padding:8px 12px;box-shadow:0 0 0 .5px rgba(0,0,0,.06)}
 .owner-row .assign{min-width:120px}
 .pushcard.col{flex-direction:column;align-items:stretch;gap:8px}
+.quota{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;background:var(--card);box-shadow:0 0 0 .5px rgba(0,0,0,.06)}
+.quota.warn{background:#fff1f1}
+.page-in{display:flex;flex-direction:column;gap:14px;margin-top:14px}

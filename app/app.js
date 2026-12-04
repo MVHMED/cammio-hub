@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=11";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=11";
+import { T, EV, TOURS } from "./i18n.js?v=12";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=12";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -73,15 +73,36 @@ const pasteToNotes = txt => rowsToNotes(String(txt || "").split(/\r?\n/).map(l =
 
 /* ---- money ---- */
 function priceOf(v, ed) { if (v.price != null) return v.price; const p = P(v.project); return ((db.rates[ed] || {})[p.type]) || 0; }
-function ledger(ed, month) {
-  const early = (+db.settings.early_hours || 0) * H, allow = +db.settings.late_allowance || 0, pen = +db.settings.late_penalty || 0;
-  const items = db.videos.filter(v => { const p = P(v.project); if (!p || p.status !== "active") return false; return (v.editor || v.deliveredBy || p.editor) === ed && ym(v.deliveredAt || v.due) === month; })
-    .map(v => { const at = v.deliveredAt; return { v, at, late: at ? at > v.due : Date.now() > v.due, early: !!at && at <= v.due - early, price: priceOf(v, ed) }; })
-    .sort((a, b) => (a.at || a.v.due) - (b.at || b.v.due));
-  const done = items.filter(i => i.at), earned = done.reduce((a, i) => a + i.price, 0);
-  const reds = items.filter(i => i.late).length, greens = items.filter(i => i.early).length;
-  const net = Math.max(0, reds - greens), excess = Math.max(0, net - allow), deduction = excess * pen;
-  return { items, done: done.length, earned, reds, greens, net, allow, excess, deduction, pen, total: Math.max(0, earned - deduction) };
+const dayKey = x => new Date(x).toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
+const nextDay = k => { const d = new Date(k + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
+const monthLabel = l => { const [y, m] = String(l).split("-").map(Number); return y && m ? new Date(y, m - 1, 15).toLocaleDateString(ui.lang === "ar" ? "ar-EG" : "en-GB", { month: "long", year: "numeric" }) : l; };
+const cairoDay = () => +new Date().toLocaleDateString("en-US", { timeZone: "Africa/Cairo", day: "numeric" });
+function ledger(ed) {
+  const q = Math.max(1, +db.settings.daily_quota || 2), pen = +db.settings.late_penalty || 0, bon = +db.settings.early_bonus || 0;
+  const pays = (db.payouts || []).filter(x => x.editor === ed);
+  const salaries = pays.filter(x => x.kind === "salary").sort((a, b) => b.created - a.created);
+  const advances = pays.filter(x => x.kind === "advance" && !x.settledIn && x.status !== "rejected");
+  const items = db.videos.filter(v => { const p = P(v.project); return p && v.deliveredAt && !v.payout && (v.editor || v.deliveredBy || p.editor) === ed; })
+    .map(v => ({ v, at: v.deliveredAt, price: priceOf(v, ed), late: false, early: false })).sort((a, b) => a.at - b.at);
+  const today = dayKey(Date.now());
+  let start = salaries[0] ? nextDay(dayKey(salaries[0].created)) : items[0] ? dayKey(items[0].at) : today;
+  if (items[0] && dayKey(items[0].at) < start) start = dayKey(items[0].at);
+  const byDay = {}; items.forEach(i => { (byDay[dayKey(i.at)] = byDay[dayKey(i.at)] || []).push(i); });
+  let backlog = 0, reds = 0, greens = 0, todayDone = 0, guard = 0;
+  for (let d = start; d <= today && guard < 400; d = nextDay(d), guard++) {
+    const list = byDay[d] || [], k = list.length;
+    const payoff = Math.min(backlog, k); backlog -= payoff; reds += payoff;
+    list.slice(0, payoff).forEach(i => (i.late = true));
+    const rest = k - payoff;
+    if (rest > q) { greens += rest - q; list.slice(payoff + q).forEach(i => (i.early = true)); }
+    if (d === today) todayDone = k; else if (rest < q) backlog += q - rest;
+  }
+  const gross = items.reduce((a, i) => a + i.price, 0), bonus = greens * bon, penalty = reds * pen;
+  const advTaken = advances.filter(x => x.status !== "requested").reduce((a, x) => a + x.amount, 0);
+  const advPending = advances.filter(x => x.status === "requested").reduce((a, x) => a + x.amount, 0);
+  const advMax = Math.max(0, Math.floor(gross * 0.5) - advTaken - advPending);
+  return { items, done: items.length, gross, reds, greens, bonus, penalty, pen, bon, q, backlog, todayDone, todayNeed: q + backlog, advances, advTaken, advPending, advMax, salaries, start,
+    total: Math.max(0, gross + bonus - penalty - advTaken) };
 }
 
 /* ================= actions ================= */
@@ -208,7 +229,7 @@ function afterLogin() {
 function navItems() {
   const r = myRole();
   if (r === "admin") {
-    const inboxN = db.deliveries.filter(d => d.status === "pending").length + db.videos.filter(v => v.pending).length + db.projects.filter(p => p.status === "pending").length;
+    const inboxN = (db.payouts || []).filter(x => x.kind === "advance" && x.status === "requested").length + db.deliveries.filter(d => d.status === "pending").length + db.videos.filter(v => v.pending).length + db.projects.filter(p => p.status === "pending").length;
     return [["inbox", t("inbox"), ico.inbox, inboxN], ["clients", t("clients"), ico.users, 0], ["team", t("team"), ico.film, 0], ["money", t("money"), ico.coin, 0], ["accounts", t("accounts"), ico.key, Object.values(db.profiles).filter(p => p.role === "pending").length]];
   }
   if (r === "editor") { const mine = myQueue(); return [["queue", t("myWork"), ico.list, mine.filter(x => ["late", "today"].includes(bucket(x))).length], ["record", t("myRecord"), ico.coin, 0]]; }
@@ -249,6 +270,7 @@ function page() {
 /* ================= ADMIN PAGES ================= */
 function Inbox() {
   const pd = db.deliveries.filter(d => d.status === "pending" && V(d.video)), sr = db.videos.filter(v => v.pending && v.pending.type === "stage");
+  const advs = (db.payouts || []).filter(x => x.kind === "advance" && x.status === "requested");
   const reqs = db.projects.filter(p => p.status === "pending"), replies = db.videos.filter(v => v.rs === "notes");
   const lateV = db.videos.filter(v => P(v.project) && P(v.project).status === "active" && isLateV(v)), lateT = db.tasks.filter(isLateT);
   const asks = db.events.filter(e => e.kind === "ask_status" && e.actorRole === "client" && Date.now() - e.time < 2 * D);
@@ -256,7 +278,8 @@ function Inbox() {
   const quick = (a, b) => html`<span class="row" onClick=${e => e.stopPropagation()}>${a}${b}</span>`;
   return html`<div class="page">
     <div class="hero"><h1>${t("inbox")}</h1>${!total && !replies.length && !lateV.length && !lateT.length ? html`<p class="muted">${t("allGood")}</p>` : ""}</div>
-    ${pd.length || sr.length ? html`<${Section} title=${t("needsOk")} count=${pd.length + sr.length}><div class="list">
+    ${pd.length || sr.length || advs.length ? html`<${Section} title=${t("needsOk")} count=${pd.length + sr.length + advs.length}><div class="list">
+      ${advs.map(x => html`<div class="row-item static"><div class="ri-main" onClick=${() => { set({ x: { ...ui.x, edTab: "money" } }); go("team:" + x.editor); }}><div class="ri-t">${t("advance")} · ${nm(x.editor)} <${Chip} k="y">${money(x.amount)}<//></div><div class="ri-s">${t("dueNow")} ${money(ledger(x.editor).total)} · ${ago(x.created)}</div></div><div class="ri-meta"><button class="btn line sm" onClick=${() => run(() => api.decideAdvance(x.id, "rejected"))}>${t("reject")}</button><button class="btn sm" onClick=${() => run(() => api.decideAdvance(x.id, "paid"))}>${t("advGive")}</button></div></div>`)}
       ${pd.map(d => { const v = V(d.video), p = P(v.project); return html`<div class="row-item static"><div class="ri-main" onClick=${() => set({ panel: { type: "v", id: v.id } })}><div class="ri-t">${vfull(v)} <${Chip} k="y">${vc(V(d.video), d.round)}<//></div><div class="ri-s">${nm(d.author)} → ${nm(p.client)} · ${ago(d.created)}${d.note ? " · “" + d.note + "”" : ""}</div></div>
         <div class="ri-meta">${quick(html`<${ExtLink} href=${d.link}>Krock<//>`, "")}<button class="btn line sm" onClick=${() => A.holdDeliv(d)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveDeliv(d)}>${t("approveSend")}</button></div></div>`; })}
       ${sr.map(v => html`<div class="row-item static"><div class="ri-main" onClick=${() => set({ panel: { type: "v", id: v.id } })}><div class="ri-t">${vfull(v)}</div><div class="ri-s">${nm(P(v.project).editor)}: ${ST(v.pub)} → <b>${ST(v.pending.stage)}</b> · ${ago(v.upd)}</div></div>
@@ -294,8 +317,8 @@ function ClientPage({ id }) {
 function TeamPage() {
   const eds = editors();
   return html`<div class="page"><div class="hero row"><h1 class="grow">${t("team")}</h1><button class="btn y" onClick=${() => set({ sheet: { type: "task" } })}>+ ${t("newTask")}</button></div>
-    <div class="cards">${eds.map(e => { const vs = db.videos.filter(v => isEdOf(v, e)); const ts = db.tasks.filter(x => x.editor === e); const wait = db.deliveries.filter(d => d.status === "pending" && vs.some(v => v.id === d.video)).length + vs.filter(v => v.pending).length; const late = vs.filter(isLateV).length + ts.filter(isLateT).length; const L = ledger(e, curMonth());
-      return html`<button class="card" onClick=${() => go("team:" + e)}><div class="row"><${Av} id=${e} lg /><div class="grow"><b>${nm(e)}</b><div class="tiny muted">${vs.filter(v => v.stage < 7).length + ts.filter(x => !tDone(x)).length} ${ui.lang === "ar" ? "شغال" : "active"}${late ? html` · <span class="red">${late} ${t("late")}</span>` : ""}</div></div>${wait ? html`<em class="cnt">${wait}</em>` : ""}</div><div class="card-f"><span>${t("month")}: ${money(L.total)}</span><span>${L.net}/${L.allow} ${t("lates")}</span></div></button>`; })}
+    <div class="cards">${eds.map(e => { const vs = db.videos.filter(v => isEdOf(v, e)); const ts = db.tasks.filter(x => x.editor === e); const wait = db.deliveries.filter(d => d.status === "pending" && vs.some(v => v.id === d.video)).length + vs.filter(v => v.pending).length; const late = vs.filter(isLateV).length + ts.filter(isLateT).length; const L = ledger(e);
+      return html`<button class="card" onClick=${() => go("team:" + e)}><div class="row"><${Av} id=${e} lg /><div class="grow"><b>${nm(e)}</b><div class="tiny muted">${vs.filter(v => v.stage < 7).length + ts.filter(x => !tDone(x)).length} ${ui.lang === "ar" ? "شغال" : "active"}${late ? html` · <span class="red">${late} ${t("late")}</span>` : ""}</div></div>${wait ? html`<em class="cnt">${wait}</em>` : ""}</div><div class="card-f"><span>${t("dueNow")}: ${money(L.total)}</span><span>🔴 ${L.reds} · 🟢 ${L.greens}</span></div></button>`; })}
     ${!eds.length ? html`<${Empty} />` : ""}</div></div>`;
 }
 function EditorPage({ id }) {
@@ -315,24 +338,32 @@ function EditorPage({ id }) {
     ${tab === "money" ? html`<${RecordPage} id=${e} admin=${true} />` : ""}
   </div>`;
 }
-function MonthNav() { const [y, m] = curMonth().split("-").map(Number); const label = new Date(y, m - 1, 1).toLocaleDateString(ui.lang === "ar" ? "ar-EG" : "en-GB", { month: "long", year: "numeric" }); const mv = k => set({ month: ym(new Date(y, m - 1 + k, 1).getTime()) }); return html`<div class="row monthnav"><button class="btn line sm" onClick=${() => mv(-1)}>${ui.lang === "ar" ? "→" : "←"}</button><b>${label}</b><button class="btn line sm" onClick=${() => mv(1)}>${ui.lang === "ar" ? "←" : "→"}</button></div>`; }
 function RecordPage({ id, admin }) {
-  const L = ledger(id, curMonth()), r = db.rates[id] || {};
-  return html`<div class=${admin ? "" : "page"}>${admin ? "" : html`<div class="hero"><h1>${t("myRecord")}</h1></div>`}
-    <${MonthNav} />
-    <div class="stats"><div class="st"><b>${L.done}</b><span>${t("deliveredN")}</span></div><div class="st"><b>${money(L.earned)}</b><span>${t("earned")}</span></div><div class="st"><b class=${L.excess ? "red" : ""}>${L.net}/${L.allow}</b><span>${t("lates")} ${"🔴".repeat(Math.min(L.reds, 6))}${"🟢".repeat(Math.min(L.greens, 6))}</span></div><div class="st hl"><b>${money(L.total)}</b><span>${t("net")}${L.deduction ? " · −" + money(L.deduction) : ""}</span></div></div>
-    <p class="tiny muted">${tf("rule", { a: L.allow, p: money(L.pen) })}</p>
-    <div class="list">${L.items.map(i => html`<div class="row-item static" onClick=${() => set({ panel: { type: "v", id: i.v.id } })}><div class="ri-main"><div class="ri-t row"><span class="dot" style=${{ background: i.late ? "var(--red)" : i.early ? "var(--green)" : "var(--line)" }}></span>${vfull(i.v)}</div><div class="ri-s">${nm(P(i.v.project).client)} · ${t("due")} ${fd(i.v.due)} · ${i.at ? fdt(i.at) : t("notYet")}${i.late ? " · " + t("late") : i.early ? " · " + t("early") : ""}</div></div>
-      <div class="ri-meta" onClick=${e => e.stopPropagation()}>${admin ? html`<input class="price" type="number" min="0" placeholder=${(r[P(i.v.project).type]) || 0} value=${i.v.price ?? ""} onChange=${e => run(async () => { await api.updVideo(i.v.id, { price: e.target.value === "" ? null : Math.max(0, +e.target.value) }); toast(t("saved")); })} />` : html`<${Chip} k=${i.at ? "k" : ""}>${money(i.price)}<//>`}</div></div>`)}${!L.items.length ? html`<${Empty} />` : ""}</div>
+  const L = ledger(id), r = db.rates[id] || {}, mine = !admin;
+  const [amt, setAmt] = useState(""), [label, setLabel] = useState(ym(Date.now())), [arm, setArm] = useState(false), [showH, setShowH] = useState(null);
+  const canAdv = cairoDay() >= 10;
+  const settle = () => { if (!arm) { setArm(true); setTimeout(() => setArm(false), 5000); return; } setArm(false); run(async () => { await api.settle(id, label, L.items.map(i => i.v.id), L.gross, L.bonus, L.penalty, { reds: L.reds, greens: L.greens, start: L.start }); toast(t("settled")); }); };
+  return html`<div class=${admin ? "page-in" : "page"}>${admin ? "" : html`<div class="hero"><h1>${t("myRecord")}</h1></div>`}
+    <div class="sec-h"><b>${t("openPeriod")}</b><span class="tiny muted">${t("since")} ${fd(new Date(L.start + "T12:00:00").getTime())}</span></div>
+    <div class="stats"><div class="st"><b>${L.done}</b><span>${t("deliveredN")}</span></div><div class="st"><b>${money(L.gross)}</b><span>${t("earned")}</span></div><div class="st"><b><span class="red">🔴 ${L.reds}</span> · <span>🟢 ${L.greens}</span></b><span>${L.penalty ? "−" + money(L.penalty) : ""}${L.penalty && L.bonus ? " · " : ""}${L.bonus ? "+" + money(L.bonus) : ""}${!L.penalty && !L.bonus ? t("marks") : ""}</span></div><div class="st hl"><b>${money(L.total)}</b><span>${t("dueNow")}${L.advTaken ? " · " + t("afterAdv") + " " + money(L.advTaken) : ""}</span></div></div>
+    <div class="quota ${L.backlog ? "warn" : ""}"><b>${t("todayQ")}: ${L.todayDone} / ${L.todayNeed}</b><span class="tiny muted">${tf("quotaRule", { a: L.q })}${L.backlog ? " · " + tf("backlogTxt", { a: L.backlog }) : ""}</span></div>
+    ${mine ? html`<div class="box"><div class="row"><b class="grow">${t("advance")}</b>${L.advPending ? html`<${Chip} k="y">${t("advPendingL")} ${money(L.advPending)}<//>` : ""}</div>
+      ${canAdv ? html`<div class="tiny muted">${tf("advRule", { a: money(L.advMax) })}</div><div class="row"><input type="number" min="1" max=${L.advMax} placeholder=${String(L.advMax)} value=${amt} onInput=${e => setAmt(e.target.value)} /><button class="btn sm" disabled=${!(+amt > 0 && +amt <= L.advMax)} onClick=${() => run(async () => { await api.requestAdvance(+amt); setAmt(""); toast(t("sent")); })}>${t("askAdv")}</button></div>` : html`<div class="tiny muted">${t("advLocked")}</div>`}</div>` : ""}
+    ${admin && L.items.length ? html`<div class="box"><div class="row"><b class="grow">${t("settleT")}</b></div><div class="row"><label class="tiny muted">${t("forMonth")}</label><input type="month" value=${label} onInput=${e => setLabel(e.target.value)} style="width:auto" /><span class="grow"></span><button class="btn ${arm ? "" : "y"} sm" onClick=${settle}>${arm ? tf("settleSure", { a: money(L.total) }) : t("settleBtn")}</button></div></div>` : ""}
+    ${admin && L.advances.filter(x => x.status === "requested").length ? html`<div class="list">${L.advances.filter(x => x.status === "requested").map(x => html`<div class="row-item static"><div class="ri-main"><div class="ri-t">${t("advance")} ${money(x.amount)}</div><div class="ri-s">${fdt(x.created)}${x.note ? " · " + x.note : ""}</div></div><div class="ri-meta"><button class="btn line sm" onClick=${() => run(() => api.decideAdvance(x.id, "rejected"))}>${t("reject")}</button><button class="btn sm" onClick=${() => run(() => api.decideAdvance(x.id, "paid"))}>${t("advGive")}</button></div></div>`)}</div>` : ""}
+    <div class="list">${L.items.map(i => html`<div class="row-item static" onClick=${() => set({ panel: { type: "v", id: i.v.id } })}><div class="ri-main"><div class="ri-t row"><span class="dot" style=${{ background: i.late ? "var(--red)" : i.early ? "var(--green)" : "var(--line)" }}></span>${vfull(i.v)}</div><div class="ri-s">${fdt(i.at)}${i.late ? " · " + t("late") : i.early ? " · " + t("bonusL") : ""}</div></div>
+      <div class="ri-meta" onClick=${e => e.stopPropagation()}>${admin ? html`<input class="price" type="number" min="0" placeholder=${(r[P(i.v.project).type]) || 0} value=${i.v.price ?? ""} onChange=${e => run(async () => { await api.updVideo(i.v.id, { price: e.target.value === "" ? null : Math.max(0, +e.target.value) }); toast(t("saved")); })} />` : html`<${Chip} k="k">${money(i.price)}<//>`}</div></div>`)}${!L.items.length ? html`<${Empty} />` : ""}</div>
+    ${L.advances.length ? html`<${Section} title=${t("advances")}><div class="list">${L.advances.map(x => html`<div class="row-item static"><div class="ri-main"><div class="ri-t">${money(x.amount)}</div><div class="ri-s">${fdt(x.created)}</div></div><div class="ri-meta"><${Chip} k=${x.status === "requested" ? "y" : "k"}>${x.status === "requested" ? t("advPendingL") : t("advTakenL")}<//></div></div>`)}</div><//>` : ""}
+    <${Section} title=${t("history")}><div class="list">${L.salaries.map(x => { const d = x.details || {}; return html`<button class="row-item" onClick=${() => setShowH(showH === x.id ? null : x.id)}><div class="ri-main"><div class="ri-t">${monthLabel(x.label)}</div><div class="ri-s">${d.videos || 0} ${t("deliveredN")} · ${fd(x.created)}${showH === x.id ? html`<br />${t("earned")} ${money(d.gross)}${d.bonus ? " · +" + money(d.bonus) : ""}${d.penalty ? " · −" + money(d.penalty) : ""}${d.advances ? " · " + t("advances") + " −" + money(d.advances) : ""}${x.note ? " · " + x.note : ""}` : ""}</div></div><div class="ri-meta"><${Chip} k="k">${money(x.amount)}<//></div></button>`; })}${!L.salaries.length ? html`<${Empty} />` : ""}</div><//>
     ${admin ? html`<${Section} title=${t("rates")}><div class="inline-fields">${["tReels", "tLong", "tMotion"].map(tp => html`<label>${t(tp)}<input type="number" min="0" value=${r[tp] ?? ""} onChange=${e => run(() => api.setRate(id, tp, Math.max(0, +e.target.value || 0)))} /></label>`)}</div><//>` : ""}
   </div>`;
 }
 function MoneyPage() {
   const eds = editors(), cls = clientsList();
-  return html`<div class="page"><div class="hero"><h1>${t("money")}</h1></div><${MonthNav} />
-    <${Section} title=${t("editorsMoney")}><div class="list">${eds.map(e => { const L = ledger(e, curMonth()); return html`<button class="row-item" onClick=${() => { set({ x: { ...ui.x, edTab: "money" } }); go("team:" + e); }}><div class="ri-main row"><${Av} id=${e} /><div><div class="ri-t">${nm(e)}</div><div class="ri-s">${L.done} ${t("deliveredN")} · ${L.net}/${L.allow} ${t("lates")}${L.deduction ? " · −" + money(L.deduction) : ""}</div></div></div><div class="ri-meta"><${Chip} k="k">${money(L.total)}<//></div></button>`; })}${!eds.length ? html`<${Empty} />` : ""}</div><//>
+  return html`<div class="page"><div class="hero"><h1>${t("money")}</h1></div>
+    <${Section} title=${t("editorsMoney")}><div class="list">${eds.map(e => { const L = ledger(e); return html`<button class="row-item" onClick=${() => { set({ x: { ...ui.x, edTab: "money" } }); go("team:" + e); }}><div class="ri-main row"><${Av} id=${e} /><div><div class="ri-t">${nm(e)}</div><div class="ri-s">${L.done} ${t("deliveredN")} · 🔴 ${L.reds} · 🟢 ${L.greens}${L.advPending ? " · " + t("advPendingL") + " " + money(L.advPending) : ""}</div></div></div><div class="ri-meta"><${Chip} k="k">${money(L.total)}<//></div></button>`; })}${!eds.length ? html`<${Empty} />` : ""}</div><//>
     <${Section} title=${t("clientsMoney")}><div class="list">${cls.map(c => { const ps = db.projects.filter(p => clientsOf(p).includes(c)), dl = db.videos.filter(v => ps.some(p => p.id === v.project) && v.pub >= 6).length, acc = db.accounts[c] || {}, owed = dl * (+acc.price || 0), rem = owed - (+acc.paid || 0); return html`<button class="row-item" onClick=${() => go("clients:" + c)}><div class="ri-main row"><${Av} id=${c} /><div><div class="ri-t">${nm(c)}</div><div class="ri-s">${dl} ${t("deliveredN")} × ${money(acc.price || 0)} · ${t("paid")} ${money(acc.paid || 0)}</div></div></div><div class="ri-meta"><${Chip} k=${rem > 0 ? "y" : ""}>${t("remaining")} ${money(Math.max(0, rem))}<//></div></button>`; })}</div><//>
-    <${Section} title=${t("rules")}><div class="inline-fields">${[["late_allowance", "sAllow"], ["late_penalty", "sPenalty"], ["early_hours", "sEarly"]].map(([k, l]) => html`<label>${t(l)}<input type="number" min="0" value=${db.settings[k] || ""} onChange=${e => run(() => api.setSetting(k, String(e.target.value)))} /></label>`)}<label>${t("sCurrency")}<input value=${db.settings.currency || ""} onChange=${e => run(() => api.setSetting("currency", e.target.value.trim()))} /></label></div><//>
+    <${Section} title=${t("rules")}><div class="inline-fields">${[["daily_quota", "sQuota"], ["late_penalty", "sPenalty"], ["early_bonus", "sBonus"]].map(([k, l]) => html`<label>${t(l)}<input type="number" min="0" value=${db.settings[k] || ""} onChange=${e => run(() => api.setSetting(k, String(e.target.value)))} /></label>`)}<label>${t("sCurrency")}<input value=${db.settings.currency || ""} onChange=${e => run(() => api.setSetting("currency", e.target.value.trim()))} /></label></div><//>
   </div>`;
 }
 function AccountsPage() {

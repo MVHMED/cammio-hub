@@ -5,7 +5,7 @@ export const UPLOAD_URL = CFG.UPLOAD_URL || "https://platform.krock.io/dashboard
 const H = 36e5, D = 24 * H;
 
 export const db = {
-  me: null, profiles: {}, projects: [], members: [], peds: [], videos: [], deliveries: [], notes: [], tasks: [],
+  me: null, profiles: {}, projects: [], members: [], peds: [], payouts: [], videos: [], deliveries: [], notes: [], tasks: [],
   events: [], notifs: [], rates: {}, settings: { late_allowance: "3", late_penalty: "0", early_hours: "24", currency: "EGP" },
   accounts: {}, creds: {},
 };
@@ -16,9 +16,10 @@ export const emit = () => subs.forEach(f => f());
 // ---------- mapping ----------
 const ts = x => (x ? Date.parse(x) : null);
 const mapV = r => ({ id: r.id, project: r.project, n: r.n, due: ts(r.due), stage: r.stage, pub: r.pub, round: r.round, rs: r.rs, link: r.link || "",
-  pending: r.pending, isNew: !!r.is_new, upd: ts(r.updated_at), deliveredAt: ts(r.delivered_at), deliveredBy: r.delivered_by, editor: r.editor || null, price: r.price == null ? null : +r.price });
+  pending: r.pending, isNew: !!r.is_new, upd: ts(r.updated_at), deliveredAt: ts(r.delivered_at), deliveredBy: r.delivered_by, editor: r.editor || null, payout: r.payout || null, price: r.price == null ? null : +r.price });
 const mapP = r => ({ id: r.id, client: r.client, title: r.title, type: r.type, drive: r.drive || "", ref: r.ref || "", notes: r.notes || "", count: r.count,
   cad: r.cad, first: ts(r.first), status: r.status, editor: r.editor, created: ts(r.created_at) });
+const mapPo = r => ({ id: r.id, editor: r.editor, kind: r.kind, status: r.status, amount: +r.amount || 0, label: r.label || "", note: r.note || "", details: r.details || {}, settledIn: r.settled_in, created: ts(r.created_at), decided: ts(r.decided_at) });
 const mapD = r => ({ id: r.id, video: r.video, round: r.round, link: r.link, note: r.note || "", author: r.author, status: r.status, created: ts(r.created_at), decided: ts(r.decided_at) });
 const mapN = r => ({ id: r.id, video: r.video, tc: r.tc || "", cue: r.cue || "", visual: r.visual || "", sfx: r.sfx || "", done: !!r.done, sort: r.sort || 0, author: r.author });
 const mapT = r => ({ id: r.id, kind: "task", editor: r.editor, title: r.title, notes: r.notes || "", link: r.link || "", due: ts(r.due), stages: r.stages || [],
@@ -53,7 +54,7 @@ const live = {
   async loadAll() {
     const me = db.me, admin = db.profiles[me] && db.profiles[me].role === "admin";
     const q = (t, f) => (f ? f(sb.from(t).select("*")) : sb.from(t).select("*"));
-    const [pr, pj, mb, vd, dl, nt, tk, ev, no, rt, st, ac, cr, pe] = await Promise.all([
+    const [pr, pj, mb, vd, dl, nt, tk, ev, no, rt, st, ac, cr, pe, po] = await Promise.all([
       q("profiles"), q("projects"), q("project_members"), q("videos"), q("deliveries"), q("video_notes"), q("tasks"),
       q("events", x => x.order("created_at", { ascending: false }).limit(400)),
       q("notifs", x => x.eq("user_id", me).order("created_at", { ascending: false }).limit(80)),
@@ -61,9 +62,10 @@ const live = {
       admin ? q("client_accounts") : Promise.resolve({ data: [] }),
       admin ? q("admin_creds") : Promise.resolve({ data: [] }),
       q("project_editors"),
+      q("payouts", x => x.order("created_at", { ascending: false })),
     ]);
     db.profiles = {}; (pr.data || []).forEach(p => (db.profiles[p.id] = p));
-    db.projects = (pj.data || []).map(mapP); db.members = mb.data || []; db.peds = pe.data || []; db.videos = (vd.data || []).map(mapV);
+    db.projects = (pj.data || []).map(mapP); db.members = mb.data || []; db.peds = pe.data || []; db.payouts = (po.data || []).map(mapPo); db.videos = (vd.data || []).map(mapV);
     db.deliveries = (dl.data || []).map(mapD); db.notes = (nt.data || []).map(mapN); db.tasks = (tk.data || []).map(mapT);
     db.events = (ev.data || []).map(mapE); db.notifs = (no.data || []).map(mapNo);
     db.rates = {}; (rt.data || []).forEach(r => ((db.rates[r.editor] = db.rates[r.editor] || {})[r.type] = +r.price));
@@ -76,7 +78,7 @@ const live = {
     if (chan) sb.removeChannel(chan);
     const kick = () => { clearTimeout(reloadT); reloadT = setTimeout(() => this.loadAll(), 300); };
     chan = sb.channel("hub2");
-    ["projects", "project_members", "project_editors", "videos", "deliveries", "video_notes", "tasks", "events", "profiles", "editor_rates", "settings", "client_accounts"]
+    ["projects", "project_members", "project_editors", "payouts", "videos", "deliveries", "video_notes", "tasks", "events", "profiles", "editor_rates", "settings", "client_accounts"]
       .forEach(t => chan.on("postgres_changes", { event: "*", schema: "public", table: t }, kick));
     chan.on("postgres_changes", { event: "INSERT", schema: "public", table: "notifs", filter: `user_id=eq.${db.me}` }, () => { kick(); setTimeout(() => window.dispatchEvent(new Event("hub:notif")), 900); });
     chan.subscribe();
@@ -105,6 +107,9 @@ const live = {
   async updTask(id, p) { const o = { ...p }; if ("isNew" in o) { o.is_new = o.isNew; delete o.isNew; } if ("resLink" in o) { o.result_link = o.resLink; delete o.resLink; } if ("due" in o) o.due = new Date(o.due).toISOString(); const { error } = await sb.from("tasks").update(o).eq("id", id); if (error) throw error; await this.loadAll(); },
   async delTask(id) { const { error } = await sb.from("tasks").delete().eq("id", id); if (error) throw error; await this.loadAll(); },
   async markRead() { db.notifs.forEach(n => (n.read = true)); emit(); await sb.from("notifs").update({ read: true }).eq("user_id", db.me).eq("read", false); },
+  async requestAdvance(amount, note) { const { error } = await sb.rpc("request_advance", { p_amount: amount, p_note: note || "" }); if (error) throw error; await this.loadAll(); },
+  async decideAdvance(id, status) { const { error } = await sb.from("payouts").update({ status, decided_at: new Date().toISOString() }).eq("id", id); if (error) throw error; await this.loadAll(); },
+  async settle(editor, label, videos, gross, bonus, penalty, details) { const { error } = await sb.rpc("settle_editor", { p_editor: editor, p_label: label, p_videos: videos, p_gross: gross, p_bonus: bonus, p_penalty: penalty, p_details: details || {} }); if (error) throw error; await this.loadAll(); },
   async setProjectEditor(project, editor, on) { const { error } = on ? await sb.from("project_editors").upsert({ project, editor }) : await sb.from("project_editors").delete().eq("project", project).eq("editor", editor); if (error) throw error; await this.loadAll(); },
   async addMember(project, client) { const { error } = await sb.from("project_members").insert({ project, client }); if (error) throw error; await this.loadAll(); },
   async removeMember(project, client) { const { error } = await sb.from("project_members").delete().eq("project", project).eq("client", client); if (error) throw error; await this.loadAll(); },
@@ -131,7 +136,7 @@ const live = {
 
 // ======================= DEMO =======================
 const pw = {}; let uid = 1; const nid = p => p + (uid++).toString(36) + Math.random().toString(36).slice(2, 6);
-function reset() { Object.assign(db, { me: null, profiles: {}, projects: [], members: [], peds: [], videos: [], deliveries: [], notes: [], tasks: [], events: [], notifs: [], rates: {}, accounts: {}, creds: {} }); }
+function reset() { Object.assign(db, { me: null, profiles: {}, projects: [], members: [], peds: [], payouts: [], videos: [], deliveries: [], notes: [], tasks: [], events: [], notifs: [], rates: {}, accounts: {}, creds: {} }); }
 const nbox = {};
 function demoNotify(kind, o, actorId) {
   const me = actorId, r = db.profiles[me].role, admins = Object.values(db.profiles).filter(p => p.role === "admin").map(p => p.id);
@@ -177,7 +182,7 @@ const demo = {
     db.notes = A.notes.filter(n => db.videos.some(v => v.id === n.video));
     db.tasks = A.tasks.filter(x => r === "admin" || x.editor === me);
     db.events = A.events.filter(e => r === "admin" || e.actor === me || (r === "editor" && (myP.includes(e.project) || db.tasks.some(x => x.id === e.task))) || (e.vis === "client" && myP.includes(e.project)));
-    db.rates = r === "client" ? {} : A.rates; db.settings = A.settings; db.accounts = r === "admin" ? A.accounts : {}; db.creds = r === "admin" ? A.creds : {};
+    db.payouts = r === "admin" ? (A.payouts || []) : r === "editor" ? (A.payouts || []).filter(x => x.editor === me) : []; db.rates = r === "client" ? {} : A.rates; db.settings = A.settings; db.accounts = r === "admin" ? A.accounts : {}; db.creds = r === "admin" ? A.creds : {};
     db.notifs = nbox[me] || (nbox[me] = []); emit();
   },
   async logout() { db.me = null; emit(); },
@@ -188,6 +193,9 @@ const demo = {
     A.projects.unshift(p); genVideos(A, p, asAdmin && f.editor); this.view(); return id;
   },
   async updProject(id, patch) { Object.assign(this._all.projects.find(p => p.id === id), patch); this.view(); },
+  async requestAdvance(amount, note) { const A = this._all; (A.payouts = A.payouts || []).unshift({ id: nid("po"), editor: db.me, kind: "advance", status: "requested", amount, label: "", note: note || "", details: {}, settledIn: null, created: Date.now() }); this.view(); },
+  async decideAdvance(id, status) { Object.assign(this._all.payouts.find(x => x.id === id), { status, decided: Date.now() }); this.view(); },
+  async settle(editor, label, videos, gross, bonus, penalty, details) { const A = this._all; A.payouts = A.payouts || []; const adv = A.payouts.filter(x => x.editor === editor && x.kind === "advance" && !x.settledIn && x.status !== "rejected" && x.status !== "requested").reduce((a, x) => a + x.amount, 0); const id = nid("po"); A.payouts.unshift({ id, editor, kind: "salary", status: "paid", amount: Math.max(0, gross + bonus - penalty - adv), label, note: "", details: { ...details, gross, bonus, penalty, advances: adv, videos: videos.length }, settledIn: null, created: Date.now() }); A.videos.forEach(v => { if (videos.includes(v.id)) v.payout = id; }); A.payouts.forEach(x => { if (x.editor === editor && x.kind === "advance" && !x.settledIn && x.id !== id) x.settledIn = id; }); this.view(); },
   async setProjectEditor(project, editor, on) { const A = this._all; A.peds = (A.peds || []).filter(x => !(x.project === project && x.editor === editor)); if (on) A.peds.push({ project, editor }); this.view(); },
   async updVideo(id, patch) { Object.assign(this._all.videos.find(v => v.id === id), patch, { upd: Date.now() }); this.view(); },
   async markVideosNew(pid) { this._all.videos.filter(v => v.project === pid).forEach(v => (v.isNew = true)); },
