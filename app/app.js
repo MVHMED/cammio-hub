@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=9";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=9";
+import { T, EV, TOURS } from "./i18n.js?v=10";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=10";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
