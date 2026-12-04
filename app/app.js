@@ -263,7 +263,7 @@ function Inbox() {
 function ClientsPage() {
   const cls = clientsList();
   return html`<div class="page"><div class="hero row"><h1 class="grow">${t("clients")}</h1><button class="btn y" onClick=${() => set({ sheet: { type: "project" } })}>+ ${t("newProject")}</button></div>
-    <div class="cards">${cls.map(c => { const ps = db.projects.filter(p => clientsOf(p).includes(c)), vs = db.videos.filter(v => ps.some(p => p.id === v.project)); const need = ps.filter(p => p.status === "pending").length + vs.filter(v => pendingDeliv(v.id)).length; const dl = vs.filter(v => v.pub === 7).length; const acc = db.accounts[c] || {}; const rem = dl * (+acc.price || 0) - (+acc.paid || 0);
+    <div class="cards">${cls.map(c => { const ps = db.projects.filter(p => clientsOf(p).includes(c)), vs = db.videos.filter(v => ps.some(p => p.id === v.project)); const need = ps.filter(p => p.status === "pending").length + vs.filter(v => pendingDeliv(v.id)).length; const dl = vs.filter(v => v.pub >= 6).length; const acc = db.accounts[c] || {}; const rem = dl * (+acc.price || 0) - (+acc.paid || 0);
       return html`<button class="card" onClick=${() => go("clients:" + c)}><div class="row"><${Av} id=${c} lg /><div class="grow"><b>${nm(c)}</b><div class="tiny muted">${ps.length} ${t("projects")} · ${vs.filter(v => v.stage < 7).length} ${t("st0") === "جديد" ? "شغال" : "active"}</div></div>${need ? html`<em class="cnt">${need}</em>` : ""}</div>
         <div class="card-f"><span>${t("deliveredN")} ${dl}/${vs.length}</span>${acc.price ? html`<span class=${rem > 0 ? "warn" : ""}>${t("remaining")} ${money(Math.max(0, rem))}</span>` : ""}</div></button>`; })}
     ${!cls.length ? html`<${Empty} />` : ""}</div></div>`;
@@ -271,7 +271,7 @@ function ClientsPage() {
 function ClientPage({ id }) {
   const c = id, pr = db.profiles[c]; if (!pr) return html`<${Empty} />`;
   const ps = db.projects.filter(p => clientsOf(p).includes(c)), vs = db.videos.filter(v => ps.some(p => p.id === v.project && p.status === "active"));
-  const acc = db.accounts[c] || {}, dl = vs.filter(v => v.pub === 7).length, owed = dl * (+acc.price || 0), paid = +acc.paid || 0;
+  const acc = db.accounts[c] || {}, dl = vs.filter(v => v.pub >= 6).length, owed = dl * (+acc.price || 0), paid = +acc.paid || 0;
   const setAcc = (k, val) => run(() => api.setAccount(c, { [k]: val === "" ? null : Math.max(0, +val) }));
   return html`<div class="page">
     <button class="crumb" onClick=${() => go("clients")}>${ui.lang === "ar" ? "→" : "←"} ${t("clients")}</button>
@@ -279,7 +279,7 @@ function ClientPage({ id }) {
     <div class="stats"><div class="st"><b>${dl}${pr.package_size ? html`<small>/${pr.package_size}</small>` : ""}</b><span>${t("deliveredN")}</span></div><div class="st"><b>${money(owed)}</b><span>${t("owed")}</span></div><div class="st"><b>${money(paid)}</b><span>${t("paid")}</span></div><div class=${"st" + (owed - paid > 0 ? " hl" : "")}><b>${money(Math.max(0, owed - paid))}</b><span>${t("remaining")}</span></div></div>
     <div class="inline-fields"><label>${t("pricePerVideo")}<input type="number" min="0" value=${acc.price ?? ""} onChange=${e => setAcc("price", e.target.value)} /></label><label>${t("paid")}<input type="number" min="0" value=${acc.paid ?? ""} onChange=${e => setAcc("paid", e.target.value)} /></label></div>
     ${ps.filter(p => p.status === "pending").length ? html`<${Section} title=${t("newRequests")}><${List}>${ps.filter(p => p.status === "pending").map(p => html`<${ReqRow} p=${p} />`)}<//><//>` : ""}
-    ${ps.filter(p => p.status === "active").map(p => html`<${Section} title=${p.title} count=${`${db.videos.filter(v => v.project === p.id && v.pub === 7).length}/${db.videos.filter(v => v.project === p.id).length}`} action=${html`<button class="btn line sm" onClick=${() => set({ panel: { type: "p", id: p.id } })}>${t("projSettings")}</button>`}>
+    ${ps.filter(p => p.status === "active").map(p => html`<${Section} title=${p.title} count=${`${db.videos.filter(v => v.project === p.id && v.pub >= 6).length}/${db.videos.filter(v => v.project === p.id).length}`} action=${html`<button class="btn line sm" onClick=${() => set({ panel: { type: "p", id: p.id } })}>${t("projSettings")}</button>`}>
       <${List}>${db.videos.filter(v => v.project === p.id).sort((a, b) => a.n - b.n).map(v => html`<${VideoRow} v=${v} sub=${`${t("editorAt")}: ${ST(v.stage)} · ${t("clientSees")}: ${ST(v.pub)}`} />`)}<//><//>`)}
   </div>`;
 }
@@ -323,7 +323,7 @@ function MoneyPage() {
   const eds = editors(), cls = clientsList();
   return html`<div class="page"><div class="hero"><h1>${t("money")}</h1></div><${MonthNav} />
     <${Section} title=${t("editorsMoney")}><div class="list">${eds.map(e => { const L = ledger(e, curMonth()); return html`<button class="row-item" onClick=${() => { set({ x: { ...ui.x, edTab: "money" } }); go("team:" + e); }}><div class="ri-main row"><${Av} id=${e} /><div><div class="ri-t">${nm(e)}</div><div class="ri-s">${L.done} ${t("deliveredN")} · ${L.net}/${L.allow} ${t("lates")}${L.deduction ? " · −" + money(L.deduction) : ""}</div></div></div><div class="ri-meta"><${Chip} k="k">${money(L.total)}<//></div></button>`; })}${!eds.length ? html`<${Empty} />` : ""}</div><//>
-    <${Section} title=${t("clientsMoney")}><div class="list">${cls.map(c => { const ps = db.projects.filter(p => clientsOf(p).includes(c)), dl = db.videos.filter(v => ps.some(p => p.id === v.project) && v.pub === 7).length, acc = db.accounts[c] || {}, owed = dl * (+acc.price || 0), rem = owed - (+acc.paid || 0); return html`<button class="row-item" onClick=${() => go("clients:" + c)}><div class="ri-main row"><${Av} id=${c} /><div><div class="ri-t">${nm(c)}</div><div class="ri-s">${dl} ${t("deliveredN")} × ${money(acc.price || 0)} · ${t("paid")} ${money(acc.paid || 0)}</div></div></div><div class="ri-meta"><${Chip} k=${rem > 0 ? "y" : ""}>${t("remaining")} ${money(Math.max(0, rem))}<//></div></button>`; })}</div><//>
+    <${Section} title=${t("clientsMoney")}><div class="list">${cls.map(c => { const ps = db.projects.filter(p => clientsOf(p).includes(c)), dl = db.videos.filter(v => ps.some(p => p.id === v.project) && v.pub >= 6).length, acc = db.accounts[c] || {}, owed = dl * (+acc.price || 0), rem = owed - (+acc.paid || 0); return html`<button class="row-item" onClick=${() => go("clients:" + c)}><div class="ri-main row"><${Av} id=${c} /><div><div class="ri-t">${nm(c)}</div><div class="ri-s">${dl} ${t("deliveredN")} × ${money(acc.price || 0)} · ${t("paid")} ${money(acc.paid || 0)}</div></div></div><div class="ri-meta"><${Chip} k=${rem > 0 ? "y" : ""}>${t("remaining")} ${money(Math.max(0, rem))}<//></div></button>`; })}</div><//>
     <${Section} title=${t("rules")}><div class="inline-fields">${[["late_allowance", "sAllow"], ["late_penalty", "sPenalty"], ["early_hours", "sEarly"]].map(([k, l]) => html`<label>${t(l)}<input type="number" min="0" value=${db.settings[k] || ""} onChange=${e => run(() => api.setSetting(k, String(e.target.value)))} /></label>`)}<label>${t("sCurrency")}<input value=${db.settings.currency || ""} onChange=${e => run(() => api.setSetting("currency", e.target.value.trim()))} /></label></div><//>
   </div>`;
 }
@@ -354,12 +354,12 @@ function Queue() {
 function ClientHome() {
   const ps = db.projects.filter(isMine), vs = db.videos.filter(v => ps.some(p => p.id === v.project));
   const need = vs.filter(v => P(v.project).status === "active" && v.pub === 6 && v.rs === "awaiting");
-  const pk = me().package_size, dl = vs.filter(v => v.pub === 7).length, n = pk || vs.length;
+  const pk = me().package_size, dl = vs.filter(v => v.pub >= 6).length, n = pk || vs.length;
   return html`<div class="page">
     <div class="hero row"><h1 class="grow">${t("myProjects")}</h1><button class="btn y" data-tour="new" onClick=${() => set({ sheet: { type: "request" } })}>+ ${t("newRequest")}</button></div>
     ${n ? html`<div class="pkg"><div class="row"><b class="grow">${t("package")}</b><span class="tiny muted">${dl} / ${n}</span></div><div class="bar"><i style=${{ width: Math.min(100, Math.round(dl / n * 100)) + "%" }}></i></div></div>` : ""}
     ${need.length ? html`<${Section} title=${t("needsReview")} count=${need.length}><div class="list">${need.map(v => html`<${VideoRow} v=${v} />`)}</div><//>` : ""}
-    <div data-tour="projects">${ps.map(p => html`<${Section} title=${p.title} count=${p.status === "pending" ? "" : `${db.videos.filter(v => v.project === p.id && v.pub === 7).length}/${db.videos.filter(v => v.project === p.id).length}`} action=${p.status === "pending" ? html`<${Chip} k="y">${t("underReview")}<//>` : ""}>
+    <div data-tour="projects">${ps.map(p => html`<${Section} title=${p.title} count=${p.status === "pending" ? "" : `${db.videos.filter(v => v.project === p.id && v.pub >= 6).length}/${db.videos.filter(v => v.project === p.id).length}`} action=${p.status === "pending" ? html`<${Chip} k="y">${t("underReview")}<//>` : ""}>
       ${p.status === "pending" ? "" : html`<div class="list">${db.videos.filter(v => v.project === p.id).sort((a, b) => a.n - b.n).map(v => html`<${VideoRow} v=${v} />`)}</div>`}<//>`)}
     ${!ps.length ? html`<${Empty} />` : ""}</div></div>`;
 }
@@ -413,7 +413,7 @@ function NotesBlock({ v }) {
   const preview = pasteToNotes(paste);
   const readSheet = () => run(async () => { if (!/docs\.google\.com\/spreadsheets\/d\//.test(url)) throw new Error(t("badSheet")); const csv = await api.fetchSheet(url, { notPublic: t("notPublic"), bad: t("badSheet"), err: t("err") }); const rows = rowsToNotes(parseCSV(csv)); if (!rows.length) throw new Error(t("noRows")); setPaste(rows.map(x => [x.tc, x.cue, x.visual, x.sfx].map(c => String(c || "").replace(/[\t\n]/g, " ")).join("\t")).join("\n")); });
   return html`<div>
-    ${ns.length ? html`<div class="notes">${ns.map(n => html`<label class=${"note" + (n.done ? " done" : "")}><input type="checkbox" checked=${n.done} disabled=${!canTick} onChange=${e => A.tick(n, e.target.checked)} /><span class="tc">${n.tc || "—"}</span><span class="grow"><b>${n.cue}</b>${n.visual ? " — " + n.visual : ""}${n.sfx ? html`<small>${n.sfx}</small>` : ""}</span>${(r === "admin" || n.author === db.me) ? html`<button class="x" onClick=${e => { e.preventDefault(); run(() => api.delNote(n.id)); }}>✕</button>` : ""}</label>`)}</div>` : html`<${Empty} />`}
+    ${ns.length ? html`<div class="notes">${ns.map(n => html`<label class=${"note" + (n.done ? " done" : "")}><input type="checkbox" checked=${n.done} disabled=${!canTick} onChange=${e => A.tick(n, e.target.checked)} /><span class="tc">${n.tc || "—"}</span>${n.source === "krock" ? html`<span class="kb">Krock</span>` : ""}<span class="grow"><b>${n.cue}</b>${n.visual ? " — " + n.visual : ""}${n.sfx ? html`<small>${n.sfx}</small>` : ""}</span>${(r === "admin" || n.author === db.me) ? html`<button class="x" onClick=${e => { e.preventDefault(); run(() => api.delNote(n.id)); }}>✕</button>` : ""}</label>`)}</div>` : html`<${Empty} />`}
     ${canAdd ? html`<details class="addnotes" open=${!ns.length}><summary>+ ${t("addNote")}</summary>
       <form class="nform" onSubmit=${e => { e.preventDefault(); if (!f.cue && !f.visual) return; A.addNotes(v.id, [f]); setF({ tc: "", cue: "", visual: "", sfx: "" }); }}>
         <div class="two"><input placeholder=${t("tc") + " 01:23"} value=${f.tc} onInput=${e => setF({ ...f, tc: e.target.value })} dir="ltr" /><input placeholder=${t("cue")} value=${f.cue} onInput=${e => setF({ ...f, cue: e.target.value })} /></div>
@@ -535,6 +535,17 @@ function UserSheet({ id }) {
     ${p.role !== "admin" ? html`<button type="button" class="btn line danger" onClick=${() => { if (!arm) { setArm(true); setTimeout(() => setArm(false), 4000); return; } run(async () => { await api.deleteUser(id); set({ sheet: null }); go(p.role === "client" ? "clients" : "team"); }); }}>${arm ? t("delSure") : t("delAccount")}</button>` : ""}
   </form>`;
 }
+function KrockBox() {
+  const [tok, setTok] = useState(null), [st, setSt] = useState({}), [open, setOpen] = useState(false);
+  useEffect(() => { if (open && !tok) { api.krockLink().then(setTok).catch(() => setTok("")); api.krockStatus().then(setSt).catch(() => {}); } }, [open]);
+  const url = tok ? `https://zysvapigcsjnimpjgryv.supabase.co/functions/v1/krock?k=${tok}` : "";
+  const copy = () => { try { navigator.clipboard.writeText(url).then(() => toast(t("copied"))); } catch (_) { toast(url); } };
+  return html`<div class="box"><div class="row"><b class="grow">${t("krockTitle")}</b>${st.last ? html`<${Chip} k="k">✓ ${ago(new Date(st.last).getTime())}<//>` : ""}<button type="button" class="btn line sm" onClick=${() => setOpen(!open)}>${open ? t("hide") : t("show")}</button></div>
+    ${open ? html`<div class="tiny muted">${t("krockSub")}</div>
+      <ol class="steps-ol"><li>${t("krockS1")}</li><li>${t("krockS2")}</li><li>${t("krockS3")}</li><li>${t("krockS4")}</li></ol>
+      ${url ? html`<div class="row"><code class="grow" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${url}</code><button type="button" class="btn sm" onClick=${copy}>${t("copy")}</button></div>` : html`<div class="tiny muted">…</div>`}
+      <a class="ext" href="https://platform.krock.io/dashboard/settings/webhooks" target="_blank" rel="noopener">${t("krockOpen")}</a>` : ""}</div>`;
+}
 function AccountSheet() {
   const p = me(); const [f, setF] = useState({ name: p.name || "", title: p.title || "" }), [np, setNp] = useState("");
   return html`<${SheetHead} title=${t("myAccount")} /><div class="sb form">
@@ -544,6 +555,7 @@ function AccountSheet() {
     <label>${t("lang")}<div class="opt"><button type="button" class=${ui.lang === "ar" ? "on" : ""} onClick=${() => setLang("ar")}>العربية</button><button type="button" class=${ui.lang === "en" ? "on" : ""} onClick=${() => setLang("en")}>English</button></div></label>
     <button class="btn" onClick=${() => run(async () => { await api.updProfile({ name: f.name.trim() || p.name, title: f.title.trim() }); toast(t("saved")); })}>${t("save")}</button>
     <div class="box"><div class="row"><b class="grow">${t("pushTitle")}</b>${pushState() === "on" ? html`<${Chip} k="k">✓<//>` : pushState() === "off" ? html`<button class="btn y sm" onClick=${() => run(enablePush)}>${t("pushBtn")}</button>` : ""}</div>${pushState() !== "on" && pushState() !== "off" ? html`<div class="tiny muted">${pushState() === "ios" ? t("pushIos") : pushState() === "denied" ? t("pushDenied") : t("pushNo")}</div>` : ""}</div>
+    ${myRole() !== "client" ? html`<${KrockBox} />` : ""}
     <hr /><label>${t("newPass")}<input type="password" value=${np} onInput=${e => setNp(e.target.value)} placeholder=${t("passShort")} autocomplete="new-password" /></label>
     <button class="btn line" onClick=${() => { if (np.length < 6) return toast(t("passShort")); run(async () => { await api.changePassword(np); setNp(""); toast(t("saved")); }); }}>${t("changePass")}</button>
     <button class="btn line" onClick=${() => run(async () => { await api.logout(); set({ route: null, sheet: null, panel: null }); })}>${t("signOut")}</button>
