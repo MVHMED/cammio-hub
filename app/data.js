@@ -5,7 +5,7 @@ export const UPLOAD_URL = CFG.UPLOAD_URL || "https://platform.krock.io/dashboard
 const H = 36e5, D = 24 * H;
 
 export const db = {
-  me: null, profiles: {}, projects: [], members: [], videos: [], deliveries: [], notes: [], tasks: [],
+  me: null, profiles: {}, projects: [], members: [], peds: [], videos: [], deliveries: [], notes: [], tasks: [],
   events: [], notifs: [], rates: {}, settings: { late_allowance: "3", late_penalty: "0", early_hours: "24", currency: "EGP" },
   accounts: {}, creds: {},
 };
@@ -16,7 +16,7 @@ export const emit = () => subs.forEach(f => f());
 // ---------- mapping ----------
 const ts = x => (x ? Date.parse(x) : null);
 const mapV = r => ({ id: r.id, project: r.project, n: r.n, due: ts(r.due), stage: r.stage, pub: r.pub, round: r.round, rs: r.rs, link: r.link || "",
-  pending: r.pending, isNew: !!r.is_new, upd: ts(r.updated_at), deliveredAt: ts(r.delivered_at), deliveredBy: r.delivered_by, price: r.price == null ? null : +r.price });
+  pending: r.pending, isNew: !!r.is_new, upd: ts(r.updated_at), deliveredAt: ts(r.delivered_at), deliveredBy: r.delivered_by, editor: r.editor || null, price: r.price == null ? null : +r.price });
 const mapP = r => ({ id: r.id, client: r.client, title: r.title, type: r.type, drive: r.drive || "", ref: r.ref || "", notes: r.notes || "", count: r.count,
   cad: r.cad, first: ts(r.first), status: r.status, editor: r.editor, created: ts(r.created_at) });
 const mapD = r => ({ id: r.id, video: r.video, round: r.round, link: r.link, note: r.note || "", author: r.author, status: r.status, created: ts(r.created_at), decided: ts(r.decided_at) });
@@ -53,16 +53,17 @@ const live = {
   async loadAll() {
     const me = db.me, admin = db.profiles[me] && db.profiles[me].role === "admin";
     const q = (t, f) => (f ? f(sb.from(t).select("*")) : sb.from(t).select("*"));
-    const [pr, pj, mb, vd, dl, nt, tk, ev, no, rt, st, ac, cr] = await Promise.all([
+    const [pr, pj, mb, vd, dl, nt, tk, ev, no, rt, st, ac, cr, pe] = await Promise.all([
       q("profiles"), q("projects"), q("project_members"), q("videos"), q("deliveries"), q("video_notes"), q("tasks"),
       q("events", x => x.order("created_at", { ascending: false }).limit(400)),
       q("notifs", x => x.eq("user_id", me).order("created_at", { ascending: false }).limit(80)),
       q("editor_rates"), q("settings"),
       admin ? q("client_accounts") : Promise.resolve({ data: [] }),
       admin ? q("admin_creds") : Promise.resolve({ data: [] }),
+      q("project_editors"),
     ]);
     db.profiles = {}; (pr.data || []).forEach(p => (db.profiles[p.id] = p));
-    db.projects = (pj.data || []).map(mapP); db.members = mb.data || []; db.videos = (vd.data || []).map(mapV);
+    db.projects = (pj.data || []).map(mapP); db.members = mb.data || []; db.peds = pe.data || []; db.videos = (vd.data || []).map(mapV);
     db.deliveries = (dl.data || []).map(mapD); db.notes = (nt.data || []).map(mapN); db.tasks = (tk.data || []).map(mapT);
     db.events = (ev.data || []).map(mapE); db.notifs = (no.data || []).map(mapNo);
     db.rates = {}; (rt.data || []).forEach(r => ((db.rates[r.editor] = db.rates[r.editor] || {})[r.type] = +r.price));
@@ -75,7 +76,7 @@ const live = {
     if (chan) sb.removeChannel(chan);
     const kick = () => { clearTimeout(reloadT); reloadT = setTimeout(() => this.loadAll(), 300); };
     chan = sb.channel("hub2");
-    ["projects", "project_members", "videos", "deliveries", "video_notes", "tasks", "events", "profiles", "editor_rates", "settings", "client_accounts"]
+    ["projects", "project_members", "project_editors", "videos", "deliveries", "video_notes", "tasks", "events", "profiles", "editor_rates", "settings", "client_accounts"]
       .forEach(t => chan.on("postgres_changes", { event: "*", schema: "public", table: t }, kick));
     chan.on("postgres_changes", { event: "INSERT", schema: "public", table: "notifs", filter: `user_id=eq.${db.me}` }, () => { kick(); setTimeout(() => window.dispatchEvent(new Event("hub:notif")), 900); });
     chan.subscribe();
@@ -104,6 +105,7 @@ const live = {
   async updTask(id, p) { const o = { ...p }; if ("isNew" in o) { o.is_new = o.isNew; delete o.isNew; } if ("resLink" in o) { o.result_link = o.resLink; delete o.resLink; } if ("due" in o) o.due = new Date(o.due).toISOString(); const { error } = await sb.from("tasks").update(o).eq("id", id); if (error) throw error; await this.loadAll(); },
   async delTask(id) { const { error } = await sb.from("tasks").delete().eq("id", id); if (error) throw error; await this.loadAll(); },
   async markRead() { db.notifs.forEach(n => (n.read = true)); emit(); await sb.from("notifs").update({ read: true }).eq("user_id", db.me).eq("read", false); },
+  async setProjectEditor(project, editor, on) { const { error } = on ? await sb.from("project_editors").upsert({ project, editor }) : await sb.from("project_editors").delete().eq("project", project).eq("editor", editor); if (error) throw error; await this.loadAll(); },
   async addMember(project, client) { const { error } = await sb.from("project_members").insert({ project, client }); if (error) throw error; await this.loadAll(); },
   async removeMember(project, client) { const { error } = await sb.from("project_members").delete().eq("project", project).eq("client", client); if (error) throw error; await this.loadAll(); },
   async createAccount(o, msg) { const { error } = await sb.rpc("admin_create_user", { p_username: o.username, p_name: o.name, p_password: o.password, p_role: o.role }); if (error) throw new Error(msg); await this.loadAll(); },
@@ -129,7 +131,7 @@ const live = {
 
 // ======================= DEMO =======================
 const pw = {}; let uid = 1; const nid = p => p + (uid++).toString(36) + Math.random().toString(36).slice(2, 6);
-function reset() { Object.assign(db, { me: null, profiles: {}, projects: [], members: [], videos: [], deliveries: [], notes: [], tasks: [], events: [], notifs: [], rates: {}, accounts: {}, creds: {} }); }
+function reset() { Object.assign(db, { me: null, profiles: {}, projects: [], members: [], peds: [], videos: [], deliveries: [], notes: [], tasks: [], events: [], notifs: [], rates: {}, accounts: {}, creds: {} }); }
 const nbox = {};
 function demoNotify(kind, o, actorId) {
   const me = actorId, r = db.profiles[me].role, admins = Object.values(db.profiles).filter(p => p.role === "admin").map(p => p.id);
@@ -167,9 +169,9 @@ const demo = {
   },
   view() { // apply visibility like the server would
     const A = this._all, me = db.me, r = A.profiles[me].role;
-    const myP = A.projects.filter(p => r === "admin" || p.editor === me || p.client === me || A.members.some(m => m.project === p.id && m.client === me)).map(p => p.id);
+    const myP = A.projects.filter(p => r === "admin" || p.editor === me || (A.peds || []).some(x => x.project === p.id && x.editor === me) || p.client === me || A.members.some(m => m.project === p.id && m.client === me)).map(p => p.id);
     db.profiles = {}; Object.values(A.profiles).forEach(p => { if (r !== "client" || p.id === me || p.role === "client" && A.projects.some(pr => myP.includes(pr.id) && (pr.client === p.id || A.members.some(m => m.project === pr.id && m.client === p.id)))) db.profiles[p.id] = p; });
-    db.projects = A.projects.filter(p => myP.includes(p.id)); db.members = A.members.filter(m => myP.includes(m.project));
+    db.projects = A.projects.filter(p => myP.includes(p.id)); db.members = A.members.filter(m => myP.includes(m.project)); db.peds = r === "client" ? [] : (A.peds || []).filter(x => myP.includes(x.project));
     db.videos = A.videos.filter(v => myP.includes(v.project));
     db.deliveries = A.deliveries.filter(d => db.videos.some(v => v.id === d.video) && (r !== "client" || d.status === "approved"));
     db.notes = A.notes.filter(n => db.videos.some(v => v.id === n.video));
@@ -186,6 +188,7 @@ const demo = {
     A.projects.unshift(p); genVideos(A, p, asAdmin && f.editor); this.view(); return id;
   },
   async updProject(id, patch) { Object.assign(this._all.projects.find(p => p.id === id), patch); this.view(); },
+  async setProjectEditor(project, editor, on) { const A = this._all; A.peds = (A.peds || []).filter(x => !(x.project === project && x.editor === editor)); if (on) A.peds.push({ project, editor }); this.view(); },
   async updVideo(id, patch) { Object.assign(this._all.videos.find(v => v.id === id), patch, { upd: Date.now() }); this.view(); },
   async markVideosNew(pid) { this._all.videos.filter(v => v.project === pid).forEach(v => (v.isNew = true)); },
   async addDelivery(video, round, link, note) { const A = this._all; A.deliveries.unshift({ id: nid("d"), video, round, link, note: note || "", author: db.me, status: "pending", created: Date.now() }); const v = A.videos.find(x => x.id === video); if (!v.deliveredAt) { v.deliveredAt = Date.now(); v.deliveredBy = db.me; } this.view(); },

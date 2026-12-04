@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=10";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=10";
+import { T, EV, TOURS } from "./i18n.js?v=11";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=11";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -18,6 +18,9 @@ const nm = id => (db.profiles[id] && (db.profiles[id].name || db.profiles[id].us
 const P = id => db.projects.find(p => p.id === id);
 const V = id => db.videos.find(v => v.id === id);
 const TK = id => db.tasks.find(x => x.id === id);
+const projEds = p => (p ? [p.editor, ...db.peds.filter(x => x.project === p.id).map(x => x.editor)].filter((x, i, a) => x && a.indexOf(x) === i) : []);
+const vOwner = v => { if (v.editor) return v.editor; const eds = projEds(P(v.project)); return eds.length === 1 ? eds[0] : null; };
+const isEdOf = (v, ed) => { const p = P(v.project); if (!p || p.status !== "active") return false; return v.editor ? v.editor === ed : projEds(p).includes(ed); };
 const clientsOf = p => [p.client, ...db.members.filter(m => m.project === p.id).map(m => m.client)].filter((x, i, a) => x && a.indexOf(x) === i);
 const isMine = p => !!p && clientsOf(p).includes(db.me);
 const ST = i => t("st" + i);
@@ -72,7 +75,7 @@ const pasteToNotes = txt => rowsToNotes(String(txt || "").split(/\r?\n/).map(l =
 function priceOf(v, ed) { if (v.price != null) return v.price; const p = P(v.project); return ((db.rates[ed] || {})[p.type]) || 0; }
 function ledger(ed, month) {
   const early = (+db.settings.early_hours || 0) * H, allow = +db.settings.late_allowance || 0, pen = +db.settings.late_penalty || 0;
-  const items = db.videos.filter(v => { const p = P(v.project); if (!p || p.status !== "active") return false; return (v.deliveredBy || p.editor) === ed && ym(v.deliveredAt || v.due) === month; })
+  const items = db.videos.filter(v => { const p = P(v.project); if (!p || p.status !== "active") return false; return (v.editor || v.deliveredBy || p.editor) === ed && ym(v.deliveredAt || v.due) === month; })
     .map(v => { const at = v.deliveredAt; return { v, at, late: at ? at > v.due : Date.now() > v.due, early: !!at && at <= v.due - early, price: priceOf(v, ed) }; })
     .sort((a, b) => (a.at || a.v.due) - (b.at || b.v.due));
   const done = items.filter(i => i.at), earned = done.reduce((a, i) => a + i.price, 0);
@@ -98,6 +101,7 @@ const A = {
   holdDeliv: d => run(async () => { await api.setDelivery(d.id, "held"); await api.log("draft_hold", { video: d.video, params: { round: d.round } }); await api.loadAll(); }),
   setStage: (v, s) => run(async () => { await api.updVideo(v.id, { stage: s, pub: s, pending: null, ...(s === 7 ? { rs: null } : {}) }); await api.log("stage_ok", { video: v.id, params: { stage: s } }); }),
   assign: (p, ed) => run(async () => { await api.updProject(p.id, { status: "active", editor: ed }); await api.markVideosNew(p.id); await api.loadAll(); await api.log("assigned", { project: p.id }); set({ panel: null }); toast("✓"); }),
+  assignVideo: (v, ed) => run(async () => { await api.updVideo(v.id, { editor: ed || null }); if (ed) await api.log("admin_note", { video: v.id, params: { text: `${vname(v)} (${P(v.project).title}) ${t("nowYours")}` } }); toast(ed ? `${vname(v)} → ${nm(ed)}` : "✓"); }),
   ping: v => run(async () => { await api.log("ask_status", { video: v.id }); toast(t("asked")); }),
   taskToClient: (x, vid) => run(async () => { const v = V(vid); if (!v || !x.resLink) throw new Error(t("needLink")); const round = (v.round || 0) + 1; await api.addApprovedDelivery(v.id, round, x.resLink, x.editor); await api.updVideo(v.id, { stage: 6, pub: 6, round, link: x.resLink, rs: "awaiting", pending: null }); await api.log("draft_ok", { video: v.id, params: { round } }); if (!tDone(x)) await api.updTask(x.id, { stage: Math.max(1, x.stages.length) }); await api.loadAll(); toast("✓"); }),
   pingTask: x => run(async () => { await api.log("task_ping", { task: x.id }); toast(t("asked")); }),
@@ -151,12 +155,16 @@ function stageChip(v) {
 }
 function notesChip(vid) { const ns = notesOf(vid); if (!ns.length) return null; const d = ns.filter(n => n.done).length; return html`<${Chip} k=${d === ns.length ? "k" : "o"}>${t("pNotes")} ${d}/${ns.length}<//>`; }
 
+function AssignSel({ v, force }) {
+  const p = P(v.project), eds = projEds(p); if (myRole() !== "admin" || !p || (!force && eds.length < 2 && !v.editor)) return null;
+  return html`<select class=${"assign" + (v.editor ? "" : " none")} value=${v.editor || ""} onClick=${e => e.stopPropagation()} onChange=${e => { e.stopPropagation(); A.assignVideo(v, e.target.value); }} title=${t("assignee")}><option value="">${t("noOwner")}</option>${eds.map(e => html`<option value=${e}>${nm(e)}</option>`)}</select>`;
+}
 function VideoRow({ v, sub }) {
   const p = P(v.project), r = myRole();
-  const subline = sub || (r === "client" ? p.title : r === "editor" ? `${nm(p.client)} · ${p.title}` : `${nm(p.client)} → ${nm(p.editor)}`);
+  const subline = sub || (r === "client" ? p.title : r === "editor" ? `${nm(p.client)} · ${p.title}` : `${nm(p.client)} → ${vOwner(v) ? nm(vOwner(v)) : t("noOwner")}`);
   return html`<button class="row-item" onClick=${() => set({ panel: { type: "v", id: v.id } })}>
     <div class="ri-main"><div class="ri-t">${v.isNew && r === "editor" ? html`<${Chip} k="y">${t("newTag")}<//> ` : ""}${r === "client" ? vname(v) : vfull(v)}</div><div class="ri-s">${subline}</div></div>
-    <div class="ri-meta">${notesChip(v.id)}${(r !== "client" && isLateV(v)) ? html`<${Chip} k="r">${t("late")}<//>` : ""}${stageChip(v)}<span class="ri-due">${fd(v.due)}</span></div></button>`;
+    <div class="ri-meta"><${AssignSel} v=${v} />${notesChip(v.id)}${(r !== "client" && isLateV(v)) ? html`<${Chip} k="r">${t("late")}<//>` : ""}${stageChip(v)}<span class="ri-due">${fd(v.due)}</span></div></button>`;
 }
 function TaskRow({ x }) {
   return html`<button class="row-item" onClick=${() => set({ panel: { type: "t", id: x.id } })}>
@@ -286,14 +294,14 @@ function ClientPage({ id }) {
 function TeamPage() {
   const eds = editors();
   return html`<div class="page"><div class="hero row"><h1 class="grow">${t("team")}</h1><button class="btn y" onClick=${() => set({ sheet: { type: "task" } })}>+ ${t("newTask")}</button></div>
-    <div class="cards">${eds.map(e => { const vs = db.videos.filter(v => P(v.project) && P(v.project).editor === e && P(v.project).status === "active"); const ts = db.tasks.filter(x => x.editor === e); const wait = db.deliveries.filter(d => d.status === "pending" && vs.some(v => v.id === d.video)).length + vs.filter(v => v.pending).length; const late = vs.filter(isLateV).length + ts.filter(isLateT).length; const L = ledger(e, curMonth());
+    <div class="cards">${eds.map(e => { const vs = db.videos.filter(v => isEdOf(v, e)); const ts = db.tasks.filter(x => x.editor === e); const wait = db.deliveries.filter(d => d.status === "pending" && vs.some(v => v.id === d.video)).length + vs.filter(v => v.pending).length; const late = vs.filter(isLateV).length + ts.filter(isLateT).length; const L = ledger(e, curMonth());
       return html`<button class="card" onClick=${() => go("team:" + e)}><div class="row"><${Av} id=${e} lg /><div class="grow"><b>${nm(e)}</b><div class="tiny muted">${vs.filter(v => v.stage < 7).length + ts.filter(x => !tDone(x)).length} ${ui.lang === "ar" ? "شغال" : "active"}${late ? html` · <span class="red">${late} ${t("late")}</span>` : ""}</div></div>${wait ? html`<em class="cnt">${wait}</em>` : ""}</div><div class="card-f"><span>${t("month")}: ${money(L.total)}</span><span>${L.net}/${L.allow} ${t("lates")}</span></div></button>`; })}
     ${!eds.length ? html`<${Empty} />` : ""}</div></div>`;
 }
 function EditorPage({ id }) {
   const e = id; if (!db.profiles[e]) return html`<${Empty} />`;
   const tab = ui.x.edTab || "work";
-  const vs = db.videos.filter(v => P(v.project) && P(v.project).editor === e && P(v.project).status === "active"), ts = db.tasks.filter(x => x.editor === e);
+  const vs = db.videos.filter(v => isEdOf(v, e)), ts = db.tasks.filter(x => x.editor === e);
   const waiting = [...db.deliveries.filter(d => d.status === "pending" && vs.some(v => v.id === d.video)).map(d => V(d.video)), ...vs.filter(v => v.pending)].filter((v, i, a) => a.indexOf(v) === i);
   const work = [...vs.filter(v => v.stage < 7), ...ts.filter(x => !tDone(x))].sort((a, b) => a.due - b.due), done = [...vs.filter(v => v.stage === 7), ...ts.filter(tDone)];
   const tabs = [["work", t("myWork").replace("ي", "ه") === t("myWork") ? "Work" : (ui.lang === "ar" ? "شغله" : "Work"), work.length], ["wait", t("needsOk"), waiting.length], ["done", t("done"), done.length], ["money", t("money"), 0]];
@@ -337,11 +345,12 @@ function AccountsPage() {
 }
 
 /* ================= EDITOR ================= */
-function myQueue() { return [...db.videos.filter(v => { const p = P(v.project); return p && p.editor === db.me && p.status === "active"; }), ...db.tasks.filter(x => x.editor === db.me)]; }
+function myQueue() { return [...db.videos.filter(v => isEdOf(v, db.me)), ...db.tasks.filter(x => x.editor === db.me)]; }
 function nextCheck() { let last = +store("hub_chk_" + db.me) || 0; if (!last) { last = Date.now(); store("hub_chk_" + db.me, String(last)); } return Math.max(0, last + 3 * H - Date.now()); }
 function Queue() {
   const all = myQueue(), groups = ["late", "today", "tomorrow", "later"], showDone = ui.x.showDone;
   return html`<div class="page">
+    <${KrockBox} card=${true} />
     <div class="hero row"><h1 class="grow">${t("myWork")}</h1><button class="btn line sm" onClick=${() => set({ sheet: { type: "checkin" } })}><span class="dot pulse"></span> ${t("nextCheck")} · ${Math.round(nextCheck() / H * 10) / 10}${t("h")}</button><button class="btn y" data-tour="deliver" onClick=${() => set({ sheet: { type: "deliver" } })}>+ ${t("deliver")}</button></div>
     <div data-tour="queue">${groups.map(g => { const items = all.filter(x => bucket(x) === g).sort((a, b) => a.due - b.due); return items.length ? html`<${Section} title=${t(g)} count=${items.length}><div class="list">${items.map(x => (x.kind === "task" ? html`<${TaskRow} x=${x} />` : html`<${VideoRow} v=${x} />`))}</div><//>` : ""; })}
     ${!all.filter(x => bucket(x) !== "done").length ? html`<${Empty} text=${t("allGood")} />` : ""}</div>
@@ -372,11 +381,12 @@ function VideoPanel({ id }) {
   const v = V(id); if (!v) return html`<${PanelHead} title="—" />`;
   const p = P(v.project), r = myRole(), tab = ui.x.vTab || "notes";
   useEffect(() => { if (r === "editor" && v.isNew) api.updVideo(v.id, { isNew: false }).catch(() => {}); }, [id]);
-  const sub = r === "client" ? p.title : r === "editor" ? `${p.title} · ${nm(p.client)}` : `${p.title} · ${nm(p.client)} → ${nm(p.editor)}`;
+  const sub = r === "client" ? p.title : r === "editor" ? `${p.title} · ${nm(p.client)}` : `${p.title} · ${nm(p.client)} → ${vOwner(v) ? nm(vOwner(v)) : t("noOwner")}`;
   const tabs = [["notes", t("pNotes"), notesOf(v.id).length], ["deliv", t("pDeliv"), delivOf(v.id).length], ["act", t("pActivity"), 0], ["info", t("pInfo"), 0]];
   return html`<${PanelHead} title=${r === "client" ? vname(v) : vfull(v)} sub=${sub} chips=${html`${stageChip(v)}<${Chip}>${t("due")} ${fd(v.due)}<//>${r !== "client" && isLateV(v) ? html`<${Chip} k="r">${t("late")}<//>` : ""}${notesChip(v.id)}`} />
     <div class="pb">
       <div class="pipe"><${Steps} s=${r === "client" ? v.pub : v.stage} pub=${r === "admin" ? v.pub : null} /><div class="pipe-l"><span>${ST(1)}</span><span>${ST(7)}</span></div>${r === "admin" && v.pub !== v.stage ? html`<div class="tiny muted">${t("editorAt")}: <b>${ST(v.stage)}</b> · ${t("clientSees")}: <b>${ST(v.pub)}</b></div>` : ""}</div>
+      ${r === "admin" ? html`<div class="row owner-row"><span class="tiny muted grow">${t("assignee")}</span><${AssignSel} v=${v} force=${true} /></div>` : ""}
       <${NextStep} v=${v} p=${p} />
       <div class="tabs">${tabs.map(([k, l, n]) => html`<button class=${"tab" + (tab === k ? " on" : "")} onClick=${() => set({ x: { ...ui.x, vTab: k } })}>${l}${n ? html` <span class="muted">${n}</span>` : ""}</button>`)}</div>
       ${tab === "notes" ? html`<${NotesBlock} v=${v} />` : tab === "deliv" ? html`<${DelivBlock} v=${v} />` : tab === "act" ? html`<${Activity} filter=${e => e.video === v.id} />` : html`<${InfoBlock} p=${p} />`}
@@ -465,7 +475,7 @@ function ProjectPanel({ id }) {
       <${InfoBlock} p=${p} />
       ${pending ? html`<div class="next y"><div class="next-h">${t("pNext")}</div><label>${t("assignTo")}</label><div class="row"><select value=${ed} onChange=${e => setEd(e.target.value)}>${editors().map(e => html`<option value=${e}>${nm(e)}</option>`)}</select><button class="btn" disabled=${!ed} onClick=${() => A.assign(p, ed)}>${t("assign")}</button></div></div>` : html`
         <label>${t("title")}</label><div class="row"><input value=${title} onInput=${e => setTitle(e.target.value)} /><button class="btn sm" onClick=${() => run(async () => { await api.updProject(p.id, { title: title.trim() || p.title }); toast(t("saved")); })}>${t("save")}</button></div>
-        <label>${t("changeEditor")}</label><div class="row"><select value=${p.editor || ""} onChange=${e => run(async () => { await api.updProject(p.id, { editor: e.target.value }); await api.log("assigned", { project: p.id }); toast(t("saved")); })}>${editors().map(e => html`<option value=${e}>${nm(e)}</option>`)}</select></div>`}
+        <label>${t("projEditors")}</label><div class="members">${editors().map(e => { const on = projEds(p).includes(e), prim = p.editor === e; return html`<button class=${"mem" + (on ? " on" : "")} onClick=${() => run(async () => { if (prim) { const other = projEds(p).find(x => x !== e); if (!other) throw new Error(t("needOneEditor")); await api.updProject(p.id, { editor: other }); await api.setProjectEditor(p.id, e, false); } else if (!p.editor) { await api.updProject(p.id, { editor: e }); } else await api.setProjectEditor(p.id, e, !on); })}><${Av} id=${e} /> ${nm(e)} <span class="grow"></span><${Chip} k=${on ? "k" : ""}>${on ? "✓" : "+"}<//></button>`; })}</div>`}
       <label>${t("members")}</label>
       <div class="members">${clientsList().map(c => { const own = c === p.client, on = own || db.members.some(m => m.project === p.id && m.client === c); return html`<button class=${"mem" + (on ? " on" : "")} disabled=${own} onClick=${() => run(async () => { if (on) await api.removeMember(p.id, c); else { await api.addMember(p.id, c); await api.log("member_added", { project: p.id, params: { user: c } }); } })}><${Av} id=${c} /> ${nm(c)} <span class="grow"></span><${Chip} k=${on ? "k" : ""}>${own ? t("owner") : on ? "✓" : "+"}<//></button>`; })}</div>
       <h4 class="sub-h">${t("pActivity")}</h4><${Activity} filter=${e => e.project === p.id && !e.video} />
@@ -535,16 +545,18 @@ function UserSheet({ id }) {
     ${p.role !== "admin" ? html`<button type="button" class="btn line danger" onClick=${() => { if (!arm) { setArm(true); setTimeout(() => setArm(false), 4000); return; } run(async () => { await api.deleteUser(id); set({ sheet: null }); go(p.role === "client" ? "clients" : "team"); }); }}>${arm ? t("delSure") : t("delAccount")}</button>` : ""}
   </form>`;
 }
-function KrockBox() {
-  const [tok, setTok] = useState(null), [st, setSt] = useState({}), [open, setOpen] = useState(false);
-  useEffect(() => { if (open && !tok) { api.krockLink().then(setTok).catch(() => setTok("")); api.krockStatus().then(setSt).catch(() => {}); } }, [open]);
+function KrockBox({ card }) {
+  const [tok, setTok] = useState(null), [st, setSt] = useState(null), [open, setOpen] = useState(!card);
+  useEffect(() => { api.krockLink().then(setTok).catch(() => setTok("")); api.krockStatus().then(setSt).catch(() => setSt({})); }, []);
   const url = tok ? `https://zysvapigcsjnimpjgryv.supabase.co/functions/v1/krock?k=${tok}` : "";
-  const copy = () => { try { navigator.clipboard.writeText(url).then(() => toast(t("copied"))); } catch (_) { toast(url); } };
-  return html`<div class="box"><div class="row"><b class="grow">${t("krockTitle")}</b>${st.last ? html`<${Chip} k="k">✓ ${ago(new Date(st.last).getTime())}<//>` : ""}<button type="button" class="btn line sm" onClick=${() => setOpen(!open)}>${open ? t("hide") : t("show")}</button></div>
+  const copy = () => { try { navigator.clipboard.writeText(url).then(() => toast(t("copied")), () => toast(url)); } catch (_) { toast(url); } };
+  const done = st && st.last;
+  if (card && (st === null || done)) return null;
+  return html`<div class=${card ? "pushcard col" : "box"}><div class="row">${card ? html`<span class="pi">🔗</span>` : ""}<b class="grow">${done ? t("krockDone") : t("krockTitle")}</b>${card || done ? html`<button type="button" class="btn line sm" onClick=${() => setOpen(!open)}>${open ? t("hide") : t("show")}</button>` : ""}</div>
     ${open ? html`<div class="tiny muted">${t("krockSub")}</div>
       <ol class="steps-ol"><li>${t("krockS1")}</li><li>${t("krockS2")}</li><li>${t("krockS3")}</li><li>${t("krockS4")}</li></ol>
-      ${url ? html`<div class="row"><code class="grow" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${url}</code><button type="button" class="btn sm" onClick=${copy}>${t("copy")}</button></div>` : html`<div class="tiny muted">…</div>`}
-      <a class="ext" href="https://platform.krock.io/dashboard/settings/webhooks" target="_blank" rel="noopener">${t("krockOpen")}</a>` : ""}</div>`;
+      <div class="row wrap"><button type="button" class="btn y sm" disabled=${!url} onClick=${copy}>${t("copyLink")}</button><a class="btn line sm" href="https://platform.krock.io/dashboard/settings/webhooks" target="_blank" rel="noopener">${t("krockOpen")}</a></div>
+      <div class="tiny"><b>${t("krockName")}</b></div>` : ""}</div>`;
 }
 function AccountSheet() {
   const p = me(); const [f, setF] = useState({ name: p.name || "", title: p.title || "" }), [np, setNp] = useState("");
@@ -562,7 +574,7 @@ function AccountSheet() {
   </div>`;
 }
 function DeliverSheet() {
-  const list = [...db.videos.filter(v => { const p = P(v.project); return p && p.editor === db.me && p.status === "active" && v.stage < 7 && !pendingDeliv(v.id) && !(v.stage === 6 && v.rs === "awaiting"); }).sort((a, b) => a.due - b.due), ...db.tasks.filter(x => x.editor === db.me && !tDone(x))];
+  const list = [...db.videos.filter(v => { return isEdOf(v, db.me) && v.stage < 7 && !pendingDeliv(v.id) && !(v.stage === 6 && v.rs === "awaiting"); }).sort((a, b) => a.due - b.due), ...db.tasks.filter(x => x.editor === db.me && !tDone(x))];
   const [sel, setSel] = useState(list[0] ? list[0].id : ""), [link, setLink] = useState(""), [note, setNote] = useState(""), [fin, setFin] = useState(false);
   const cur = list.find(x => x.id === sel);
   const label = x => (x.kind === "task" ? `${t("task")}: ${x.title}` : `${vfull(x)} · ${nm(P(x.project).client)}${notesOf(x.id).length ? ` (${t("pNotes")} ${notesOf(x.id).filter(n => n.done).length}/${notesOf(x.id).length})` : ""}`);
@@ -575,7 +587,7 @@ function DeliverSheet() {
     <button class=${"btn" + (ui.busy ? " busy" : "")} onClick=${() => (cur.kind === "task" ? A.taskDeliver(cur, link, fin) : A.deliver(cur, link, note))}>${t("sendToCammio")}</button>` : html`<${Empty} text=${t("nothingToDeliver")} />`}</div>`;
 }
 function CheckinSheet() {
-  const vs = db.videos.filter(v => { const p = P(v.project); return p && p.editor === db.me && p.status === "active" && v.stage < 6 && !v.pending; });
+  const vs = db.videos.filter(v => isEdOf(v, db.me) && v.stage < 6 && !v.pending);
   const [vals, setVals] = useState(Object.fromEntries(vs.map(v => [v.id, v.stage])));
   return html`<${SheetHead} title=${t("checkin")} /><div class="sb form"><p class="tiny muted">${t("checkinSub")}</p>
     ${vs.map(v => html`<label>${vfull(v)}<select value=${vals[v.id]} onChange=${e => setVals({ ...vals, [v.id]: +e.target.value })}>${[0, 1, 2, 3, 4, 5].map(i => html`<option value=${i} disabled=${i < v.stage}>${ST(i)}</option>`)}</select></label>`)}
