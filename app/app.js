@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=12";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=12";
+import { T, EV, TOURS } from "./i18n.js?v=13";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=13";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -87,21 +87,22 @@ function ledger(ed) {
   const today = dayKey(Date.now());
   let start = salaries[0] ? nextDay(dayKey(salaries[0].created)) : items[0] ? dayKey(items[0].at) : today;
   if (items[0] && dayKey(items[0].at) < start) start = dayKey(items[0].at);
+  const offSet = new Set((db.offs || []).filter(o => o.editor === ed && o.status === "approved").map(o => o.day));
   const byDay = {}; items.forEach(i => { (byDay[dayKey(i.at)] = byDay[dayKey(i.at)] || []).push(i); });
   let backlog = 0, reds = 0, greens = 0, todayDone = 0, guard = 0;
   for (let d = start; d <= today && guard < 400; d = nextDay(d), guard++) {
-    const list = byDay[d] || [], k = list.length;
+    const list = byDay[d] || [], k = list.length, qd = offSet.has(d) ? 0 : q;
     const payoff = Math.min(backlog, k); backlog -= payoff; reds += payoff;
     list.slice(0, payoff).forEach(i => (i.late = true));
     const rest = k - payoff;
-    if (rest > q) { greens += rest - q; list.slice(payoff + q).forEach(i => (i.early = true)); }
-    if (d === today) todayDone = k; else if (rest < q) backlog += q - rest;
+    if (rest > qd) { greens += rest - qd; list.slice(payoff + qd).forEach(i => (i.early = true)); }
+    if (d === today) todayDone = k; else if (rest < qd) backlog += qd - rest;
   }
   const gross = items.reduce((a, i) => a + i.price, 0), bonus = greens * bon, penalty = reds * pen;
   const advTaken = advances.filter(x => x.status !== "requested").reduce((a, x) => a + x.amount, 0);
   const advPending = advances.filter(x => x.status === "requested").reduce((a, x) => a + x.amount, 0);
   const advMax = Math.max(0, Math.floor(gross * 0.5) - advTaken - advPending);
-  return { items, done: items.length, gross, reds, greens, bonus, penalty, pen, bon, q, backlog, todayDone, todayNeed: q + backlog, advances, advTaken, advPending, advMax, salaries, start,
+  return { items, done: items.length, gross, reds, greens, bonus, penalty, pen, bon, q, backlog, todayDone, todayNeed: (offSet.has(today) ? 0 : q) + backlog, offToday: offSet.has(today), advances, advTaken, advPending, advMax, salaries, start,
     total: Math.max(0, gross + bonus - penalty - advTaken) };
 }
 
@@ -229,7 +230,7 @@ function afterLogin() {
 function navItems() {
   const r = myRole();
   if (r === "admin") {
-    const inboxN = (db.payouts || []).filter(x => x.kind === "advance" && x.status === "requested").length + db.deliveries.filter(d => d.status === "pending").length + db.videos.filter(v => v.pending).length + db.projects.filter(p => p.status === "pending").length;
+    const inboxN = (db.offs || []).filter(o => o.status === "pending").length + (db.payouts || []).filter(x => x.kind === "advance" && x.status === "requested").length + db.deliveries.filter(d => d.status === "pending").length + db.videos.filter(v => v.pending).length + db.projects.filter(p => p.status === "pending").length;
     return [["inbox", t("inbox"), ico.inbox, inboxN], ["clients", t("clients"), ico.users, 0], ["team", t("team"), ico.film, 0], ["money", t("money"), ico.coin, 0], ["accounts", t("accounts"), ico.key, Object.values(db.profiles).filter(p => p.role === "pending").length]];
   }
   if (r === "editor") { const mine = myQueue(); return [["queue", t("myWork"), ico.list, mine.filter(x => ["late", "today"].includes(bucket(x))).length], ["record", t("myRecord"), ico.coin, 0]]; }
@@ -271,6 +272,9 @@ function page() {
 function Inbox() {
   const pd = db.deliveries.filter(d => d.status === "pending" && V(d.video)), sr = db.videos.filter(v => v.pending && v.pending.type === "stage");
   const advs = (db.payouts || []).filter(x => x.kind === "advance" && x.status === "requested");
+  const pOffs = (db.offs || []).filter(o => o.status === "pending");
+  const tdy = dayKey(Date.now()), offNow = editors().filter(e => isOff(e, tdy));
+  const gaps = []; for (let i = 0; i < 7; i++) { const d = addDays(tdy, i); db.projects.filter(p => p.status === "active").forEach(p => { const eds = projEds(p); if (eds.length && eds.every(e => isOff(e, d))) gaps.push(`${p.title} · ${dayLbl(d)}`); }); }
   const reqs = db.projects.filter(p => p.status === "pending"), replies = db.videos.filter(v => v.rs === "notes");
   const lateV = db.videos.filter(v => P(v.project) && P(v.project).status === "active" && isLateV(v)), lateT = db.tasks.filter(isLateT);
   const asks = db.events.filter(e => e.kind === "ask_status" && e.actorRole === "client" && Date.now() - e.time < 2 * D);
@@ -278,7 +282,10 @@ function Inbox() {
   const quick = (a, b) => html`<span class="row" onClick=${e => e.stopPropagation()}>${a}${b}</span>`;
   return html`<div class="page">
     <div class="hero"><h1>${t("inbox")}</h1>${!total && !replies.length && !lateV.length && !lateT.length ? html`<p class="muted">${t("allGood")}</p>` : ""}</div>
-    ${pd.length || sr.length || advs.length ? html`<${Section} title=${t("needsOk")} count=${pd.length + sr.length + advs.length}><div class="list">
+    ${offNow.length || gaps.length ? html`<div class=${"quota" + (gaps.length ? " warn" : "")}>${offNow.length ? html`<b>🌴 ${t("offTodayL")}: ${offNow.map(nm).join("، ")}</b>` : ""}${gaps.length ? html`<span class="tiny">⚠️ ${t("noCover")}: ${gaps.join(" | ")}</span>` : ""}</div>` : ""}
+    ${pd.length || sr.length || advs.length || pOffs.length ? html`<${Section} title=${t("needsOk")} count=${pd.length + sr.length + advs.length + pOffs.length}><div class="list">
+      ${pOffs.map(o => html`<div class="row-item static"><div class="ri-main" onClick=${() => { set({ x: { ...ui.x, edTab: "money" } }); go("team:" + o.editor); }}><div class="ri-t">🌴 ${nm(o.editor)} · ${dayLbl(o.day)}</div><div class="ri-s">${t("overLimit")} · ${offUsed(o.editor, o.day.slice(0, 7))} / ${offLimit()}</div></div><div class="ri-meta"><button class="btn line sm" onClick=${() => run(async () => { await api.decideOff(o.id, "rejected"); await api.notifyUser(o.editor, `${t("offRejected")} ${dayLbl(o.day)}`); })}>${t("reject")}</button><button class="btn sm" onClick=${() => run(async () => { await api.decideOff(o.id, "approved"); await api.notifyUser(o.editor, `${t("offApproved")} ${dayLbl(o.day)} 🌴`); })}>${t("approveStage")}</button></div></div>`)}
+
       ${advs.map(x => html`<div class="row-item static"><div class="ri-main" onClick=${() => { set({ x: { ...ui.x, edTab: "money" } }); go("team:" + x.editor); }}><div class="ri-t">${t("advance")} · ${nm(x.editor)} <${Chip} k="y">${money(x.amount)}<//></div><div class="ri-s">${t("dueNow")} ${money(ledger(x.editor).total)} · ${ago(x.created)}</div></div><div class="ri-meta"><button class="btn line sm" onClick=${() => run(() => api.decideAdvance(x.id, "rejected"))}>${t("reject")}</button><button class="btn sm" onClick=${() => run(() => api.decideAdvance(x.id, "paid"))}>${t("advGive")}</button></div></div>`)}
       ${pd.map(d => { const v = V(d.video), p = P(v.project); return html`<div class="row-item static"><div class="ri-main" onClick=${() => set({ panel: { type: "v", id: v.id } })}><div class="ri-t">${vfull(v)} <${Chip} k="y">${vc(V(d.video), d.round)}<//></div><div class="ri-s">${nm(d.author)} → ${nm(p.client)} · ${ago(d.created)}${d.note ? " · “" + d.note + "”" : ""}</div></div>
         <div class="ri-meta">${quick(html`<${ExtLink} href=${d.link}>Krock<//>`, "")}<button class="btn line sm" onClick=${() => A.holdDeliv(d)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveDeliv(d)}>${t("approveSend")}</button></div></div>`; })}
@@ -318,7 +325,7 @@ function TeamPage() {
   const eds = editors();
   return html`<div class="page"><div class="hero row"><h1 class="grow">${t("team")}</h1><button class="btn y" onClick=${() => set({ sheet: { type: "task" } })}>+ ${t("newTask")}</button></div>
     <div class="cards">${eds.map(e => { const vs = db.videos.filter(v => isEdOf(v, e)); const ts = db.tasks.filter(x => x.editor === e); const wait = db.deliveries.filter(d => d.status === "pending" && vs.some(v => v.id === d.video)).length + vs.filter(v => v.pending).length; const late = vs.filter(isLateV).length + ts.filter(isLateT).length; const L = ledger(e);
-      return html`<button class="card" onClick=${() => go("team:" + e)}><div class="row"><${Av} id=${e} lg /><div class="grow"><b>${nm(e)}</b><div class="tiny muted">${vs.filter(v => v.stage < 7).length + ts.filter(x => !tDone(x)).length} ${ui.lang === "ar" ? "شغال" : "active"}${late ? html` · <span class="red">${late} ${t("late")}</span>` : ""}</div></div>${wait ? html`<em class="cnt">${wait}</em>` : ""}</div><div class="card-f"><span>${t("dueNow")}: ${money(L.total)}</span><span>🔴 ${L.reds} · 🟢 ${L.greens}</span></div></button>`; })}
+      return html`<button class="card" onClick=${() => go("team:" + e)}><div class="row"><${Av} id=${e} lg /><div class="grow"><b>${nm(e)}${isOff(e, dayKey(Date.now())) ? " 🌴" : ""}</b><div class="tiny muted">${vs.filter(v => v.stage < 7).length + ts.filter(x => !tDone(x)).length} ${ui.lang === "ar" ? "شغال" : "active"}${late ? html` · <span class="red">${late} ${t("late")}</span>` : ""}</div></div>${wait ? html`<em class="cnt">${wait}</em>` : ""}</div><div class="card-f"><span>${t("dueNow")}: ${money(L.total)}</span><span>🔴 ${L.reds} · 🟢 ${L.greens}</span></div></button>`; })}
     ${!eds.length ? html`<${Empty} />` : ""}</div></div>`;
 }
 function EditorPage({ id }) {
@@ -338,6 +345,31 @@ function EditorPage({ id }) {
     ${tab === "money" ? html`<${RecordPage} id=${e} admin=${true} />` : ""}
   </div>`;
 }
+const offLimit = () => Math.max(0, +db.settings.off_days_month || 8);
+const offsOf = ed => (db.offs || []).filter(o => o.editor === ed && o.status !== "rejected");
+const isOff = (ed, day) => offsOf(ed).some(o => o.day === day && o.status === "approved");
+const offUsed = (ed, monthKey) => offsOf(ed).filter(o => o.counts && o.day.slice(0, 7) === monthKey).length;
+const addDays = (k, n) => { const d = new Date(k + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const dayLbl = k => new Date(k + "T12:00:00Z").toLocaleDateString(ui.lang === "ar" ? "ar-EG" : "en-GB", { weekday: "short", day: "numeric", month: "numeric", timeZone: "UTC" });
+function OffBox({ id, admin }) {
+  const today = dayKey(Date.now()), [sel, setSel] = useState([]), [counts, setCounts] = useState(false), [open, setOpen] = useState(false);
+  const from = admin ? -7 : 0, days = Array.from({ length: 28 - from }, (_, i) => addDays(today, from + i));
+  const mine = offsOf(id), lim = offLimit(), m = today.slice(0, 7), used = offUsed(id, m);
+  const st = d => { const o = mine.find(x => x.day === d); return o ? o.status : null; };
+  const toggle = d => setSel(sel.includes(d) ? sel.filter(x => x !== d) : [...sel, d]);
+  const upcoming = mine.filter(o => o.day >= today).sort((a, b) => (a.day < b.day ? -1 : 1));
+  const pend = mine.filter(o => o.status === "pending");
+  const newCount = sel.filter(d => !st(d) && d.slice(0, 7) === m).length;
+  return html`<div class="box"><div class="row"><b class="grow">🌴 ${t("daysOff")}</b><${Chip} k=${used >= lim ? "r" : ""}>${used} / ${lim} ${t("thisMonth")}<//><button type="button" class="btn line sm" onClick=${() => setOpen(!open)}>${open ? t("hide") : admin ? t("manage") : t("takeOff")}</button></div>
+    ${upcoming.length ? html`<div class="offs">${upcoming.map(o => html`<span class=${"offc " + o.status}>${dayLbl(o.day)}${o.status === "pending" ? " ⏳" : ""}${o.byAdmin ? " ★" : ""}${(admin || (!o.byAdmin && o.day > today)) ? html`<button onClick=${() => run(() => api.cancelOff(o.id))}>✕</button>` : ""}</span>`)}</div>` : ""}
+    ${admin && pend.length ? html`<div class="list">${pend.map(o => html`<div class="row-item static"><div class="ri-main"><div class="ri-t">${dayLbl(o.day)}</div><div class="ri-s">${t("overLimit")}${o.note ? " · " + o.note : ""}</div></div><div class="ri-meta"><button class="btn line sm" onClick=${() => run(async () => { await api.decideOff(o.id, "rejected"); await api.notifyUser(id, `${t("offRejected")} ${dayLbl(o.day)}`); })}>${t("reject")}</button><button class="btn sm" onClick=${() => run(async () => { await api.decideOff(o.id, "approved"); await api.notifyUser(id, `${t("offApproved")} ${dayLbl(o.day)} 🌴`); })}>${t("approveStage")}</button></div></div>`)}</div>` : ""}
+    ${open ? html`<div class="tiny muted">${admin ? t("offAdminHelp") : tf("offHelp", { a: lim })}</div>
+      <div class="daygrid">${days.map(d => { const s0 = st(d); return html`<button type="button" disabled=${!admin && (!!s0 || d < today)} class=${"dg" + (s0 ? " " + s0 : "") + (sel.includes(d) ? " sel" : "") + (d === today ? " today" : "")} onClick=${() => toggle(d)}>${dayLbl(d)}</button>`; })}</div>
+      ${!admin && newCount && used + newCount > lim ? html`<div class="tiny warn">${tf("offOver", { a: used + newCount - lim })}</div>` : ""}
+      <div class="row wrap">${admin ? html`<label class="row chk tiny"><input type="checkbox" checked=${counts} onChange=${e => setCounts(e.target.checked)} /> ${t("offCounts")}</label>` : ""}<span class="grow"></span>
+        <button class="btn sm" disabled=${!sel.length} onClick=${() => run(async () => { const ds = [...sel].sort(); if (admin) { await api.adminOff(id, ds, counts); await api.notifyUser(id, `${t("offByCammio")} ${ds.map(dayLbl).join("، ")} 🌴`); } else { const r = await api.requestOff(ds); toast(r && r.pending ? tf("offPendingT", { a: r.pending }) : t("offOk")); } setSel([]); setOpen(false); })}>${admin ? t("makeOff") : t("askOff")}</button></div>` : ""}
+  </div>`;
+}
 function RecordPage({ id, admin }) {
   const L = ledger(id), r = db.rates[id] || {}, mine = !admin;
   const [amt, setAmt] = useState(""), [label, setLabel] = useState(ym(Date.now())), [arm, setArm] = useState(false), [showH, setShowH] = useState(null);
@@ -346,7 +378,8 @@ function RecordPage({ id, admin }) {
   return html`<div class=${admin ? "page-in" : "page"}>${admin ? "" : html`<div class="hero"><h1>${t("myRecord")}</h1></div>`}
     <div class="sec-h"><b>${t("openPeriod")}</b><span class="tiny muted">${t("since")} ${fd(new Date(L.start + "T12:00:00").getTime())}</span></div>
     <div class="stats"><div class="st"><b>${L.done}</b><span>${t("deliveredN")}</span></div><div class="st"><b>${money(L.gross)}</b><span>${t("earned")}</span></div><div class="st"><b><span class="red">🔴 ${L.reds}</span> · <span>🟢 ${L.greens}</span></b><span>${L.penalty ? "−" + money(L.penalty) : ""}${L.penalty && L.bonus ? " · " : ""}${L.bonus ? "+" + money(L.bonus) : ""}${!L.penalty && !L.bonus ? t("marks") : ""}</span></div><div class="st hl"><b>${money(L.total)}</b><span>${t("dueNow")}${L.advTaken ? " · " + t("afterAdv") + " " + money(L.advTaken) : ""}</span></div></div>
-    <div class="quota ${L.backlog ? "warn" : ""}"><b>${t("todayQ")}: ${L.todayDone} / ${L.todayNeed}</b><span class="tiny muted">${tf("quotaRule", { a: L.q })}${L.backlog ? " · " + tf("backlogTxt", { a: L.backlog }) : ""}</span></div>
+    <div class="quota ${L.backlog ? "warn" : ""}"><b>${t("todayQ")}: ${L.todayDone} / ${L.todayNeed}</b><span class="tiny muted">${tf("quotaRule", { a: L.q })}${L.backlog ? " · " + tf("backlogTxt", { a: L.backlog }) : ""}${L.offToday ? " · 🌴 " + t("offTodayL") : ""}</span></div>
+    <${OffBox} id=${id} admin=${admin} />
     ${mine ? html`<div class="box"><div class="row"><b class="grow">${t("advance")}</b>${L.advPending ? html`<${Chip} k="y">${t("advPendingL")} ${money(L.advPending)}<//>` : ""}</div>
       ${canAdv ? html`<div class="tiny muted">${tf("advRule", { a: money(L.advMax) })}</div><div class="row"><input type="number" min="1" max=${L.advMax} placeholder=${String(L.advMax)} value=${amt} onInput=${e => setAmt(e.target.value)} /><button class="btn sm" disabled=${!(+amt > 0 && +amt <= L.advMax)} onClick=${() => run(async () => { await api.requestAdvance(+amt); setAmt(""); toast(t("sent")); })}>${t("askAdv")}</button></div>` : html`<div class="tiny muted">${t("advLocked")}</div>`}</div>` : ""}
     ${admin && L.items.length ? html`<div class="box"><div class="row"><b class="grow">${t("settleT")}</b></div><div class="row"><label class="tiny muted">${t("forMonth")}</label><input type="month" value=${label} onInput=${e => setLabel(e.target.value)} style="width:auto" /><span class="grow"></span><button class="btn ${arm ? "" : "y"} sm" onClick=${settle}>${arm ? tf("settleSure", { a: money(L.total) }) : t("settleBtn")}</button></div></div>` : ""}
@@ -363,7 +396,7 @@ function MoneyPage() {
   return html`<div class="page"><div class="hero"><h1>${t("money")}</h1></div>
     <${Section} title=${t("editorsMoney")}><div class="list">${eds.map(e => { const L = ledger(e); return html`<button class="row-item" onClick=${() => { set({ x: { ...ui.x, edTab: "money" } }); go("team:" + e); }}><div class="ri-main row"><${Av} id=${e} /><div><div class="ri-t">${nm(e)}</div><div class="ri-s">${L.done} ${t("deliveredN")} · 🔴 ${L.reds} · 🟢 ${L.greens}${L.advPending ? " · " + t("advPendingL") + " " + money(L.advPending) : ""}</div></div></div><div class="ri-meta"><${Chip} k="k">${money(L.total)}<//></div></button>`; })}${!eds.length ? html`<${Empty} />` : ""}</div><//>
     <${Section} title=${t("clientsMoney")}><div class="list">${cls.map(c => { const ps = db.projects.filter(p => clientsOf(p).includes(c)), dl = db.videos.filter(v => ps.some(p => p.id === v.project) && v.pub >= 6).length, acc = db.accounts[c] || {}, owed = dl * (+acc.price || 0), rem = owed - (+acc.paid || 0); return html`<button class="row-item" onClick=${() => go("clients:" + c)}><div class="ri-main row"><${Av} id=${c} /><div><div class="ri-t">${nm(c)}</div><div class="ri-s">${dl} ${t("deliveredN")} × ${money(acc.price || 0)} · ${t("paid")} ${money(acc.paid || 0)}</div></div></div><div class="ri-meta"><${Chip} k=${rem > 0 ? "y" : ""}>${t("remaining")} ${money(Math.max(0, rem))}<//></div></button>`; })}</div><//>
-    <${Section} title=${t("rules")}><div class="inline-fields">${[["daily_quota", "sQuota"], ["late_penalty", "sPenalty"], ["early_bonus", "sBonus"]].map(([k, l]) => html`<label>${t(l)}<input type="number" min="0" value=${db.settings[k] || ""} onChange=${e => run(() => api.setSetting(k, String(e.target.value)))} /></label>`)}<label>${t("sCurrency")}<input value=${db.settings.currency || ""} onChange=${e => run(() => api.setSetting("currency", e.target.value.trim()))} /></label></div><//>
+    <${Section} title=${t("rules")}><div class="inline-fields">${[["daily_quota", "sQuota"], ["late_penalty", "sPenalty"], ["early_bonus", "sBonus"], ["off_days_month", "sOff"]].map(([k, l]) => html`<label>${t(l)}<input type="number" min="0" value=${db.settings[k] || ""} onChange=${e => run(() => api.setSetting(k, String(e.target.value)))} /></label>`)}<label>${t("sCurrency")}<input value=${db.settings.currency || ""} onChange=${e => run(() => api.setSetting("currency", e.target.value.trim()))} /></label></div><//>
   </div>`;
 }
 function AccountsPage() {
@@ -382,6 +415,7 @@ function Queue() {
   const all = myQueue(), groups = ["late", "today", "tomorrow", "later"], showDone = ui.x.showDone;
   return html`<div class="page">
     <${KrockBox} card=${true} />
+    ${isOff(db.me, dayKey(Date.now())) ? html`<div class="quota"><b>🌴 ${t("offTodayL")}</b><span class="tiny muted">${t("offTodayEd")}</span></div>` : ""}
     <div class="hero row"><h1 class="grow">${t("myWork")}</h1><button class="btn line sm" onClick=${() => set({ sheet: { type: "checkin" } })}><span class="dot pulse"></span> ${t("nextCheck")} · ${Math.round(nextCheck() / H * 10) / 10}${t("h")}</button><button class="btn y" data-tour="deliver" onClick=${() => set({ sheet: { type: "deliver" } })}>+ ${t("deliver")}</button></div>
     <div data-tour="queue">${groups.map(g => { const items = all.filter(x => bucket(x) === g).sort((a, b) => a.due - b.due); return items.length ? html`<${Section} title=${t(g)} count=${items.length}><div class="list">${items.map(x => (x.kind === "task" ? html`<${TaskRow} x=${x} />` : html`<${VideoRow} v=${x} />`))}</div><//>` : ""; })}
     ${!all.filter(x => bucket(x) !== "done").length ? html`<${Empty} text=${t("allGood")} />` : ""}</div>
