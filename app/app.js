@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=14";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=14";
+import { T, EV, TOURS } from "./i18n.js?v=15";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=15";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -228,7 +228,7 @@ function setLang(l) { store("hub_lang", l); set({ lang: l }); document.documentE
 function afterLogin() {
   const p = me(); if (p.lang && p.lang !== ui.lang) setLang(p.lang);
   set({ route: defaultRoute(), err: "" }); refreshPush(); const h = (location.hash || "").slice(1); if (/^[vtp]:/.test(h)) { setTimeout(() => openRef(h), 300); history.replaceState(null, "", location.pathname + location.search); }
-  const TV = 4; if ((p.tour_version || 0) < TV) { api.updProfile({ tour_version: TV }).catch(() => {}); setTimeout(startTour, 600); }
+  const TV = 5, seen = p.tour_version || 0; if (seen < TV) { api.updProfile({ tour_version: TV }).catch(() => {}); if (p.role === "editor") setTimeout(() => set({ sheet: { type: "guide" } }), 500); else if (seen < 4) setTimeout(startTour, 600); }
 }
 
 /* ================= SHELL ================= */
@@ -250,7 +250,7 @@ function Shell() {
     <aside class="side">
       <div class="brand"><span class="sig-s">Cammio Studio</span><span class="muted tiny">Hub</span></div>
       <nav>${items.map(([k, l, ic, n]) => html`<button class=${"nav" + (route === k ? " on" : "")} data-tour=${"nav-" + k} onClick=${() => go(k)}>${ic}<span class="grow">${l}</span>${n ? html`<em>${n}</em>` : ""}</button>`)}</nav>
-      <div class="side-foot">${user}<div class="row"><button class="ico" title=${t("tour")} onClick=${startTour}>${ico.help}</button><button class="btn line sm" onClick=${() => setLang(ui.lang === "ar" ? "en" : "ar")}>${ui.lang === "ar" ? "EN" : "ع"}</button><button class="ico" title=${t("signOut")} onClick=${() => run(async () => { await api.logout(); set({ route: null, panel: null, sheet: null }); })}>${ico.out}</button></div></div>
+      <div class="side-foot">${user}<div class="row"><button class="ico" title=${t("tour")} onClick=${() => (myRole() === "editor" ? set({ sheet: { type: "guide" } }) : startTour())}>${ico.help}</button><button class="btn line sm" onClick=${() => setLang(ui.lang === "ar" ? "en" : "ar")}>${ui.lang === "ar" ? "EN" : "ع"}</button><button class="ico" title=${t("signOut")} onClick=${() => run(async () => { await api.logout(); set({ route: null, panel: null, sheet: null }); })}>${ico.out}</button></div></div>
     </aside>
     <div class="main-wrap">
       <header class="top">
@@ -555,10 +555,30 @@ function ProjectPanel({ id }) {
 
 /* ================= SHEETS ================= */
 function Sheet() {
-  const s = ui.sheet; const C = { notifs: NotifSheet, request: RequestSheet, project: ProjectSheet, task: TaskSheet, user: UserSheet, account: AccountSheet, deliver: DeliverSheet, checkin: CheckinSheet }[s.type];
+  const s = ui.sheet; const C = { guide: GuideSheet, notifs: NotifSheet, request: RequestSheet, project: ProjectSheet, task: TaskSheet, user: UserSheet, account: AccountSheet, deliver: DeliverSheet, checkin: CheckinSheet }[s.type];
   return html`<aside class="sheet rise-s">${C ? html`<${C} ...${s} />` : ""}</aside>`;
 }
 const SheetHead = ({ title }) => html`<header class="ph"><b class="grow">${title}</b><button class="ico" onClick=${() => set({ sheet: null })}>${ico.x}</button></header>`;
+function GuideSheet() {
+  const ar = ui.lang === "ar", q = +db.settings.daily_quota || 2, bon = +db.settings.early_bonus || 0, pen = +db.settings.late_penalty || 0, offs = +db.settings.off_days_month || 8;
+  const amt = (v) => (v > 0 ? money(v) : ar ? "مبلغ بيحدده Cammio" : "an amount Cammio sets");
+  const S = ar ? [
+    ["📤", "التسليم بقى على الدرايف", html`<ol class="steps-ol"><li>من الريل دوس «سلّم» ← «ارفع على الدرايف» — هيفتحلك فولدر المشروع.</li><li>ارفع الفيديو وسمّيه برقمه: ريل 21 أول نسخة <b>21.01</b>، ولو فيه تعديل <b>21.02</b>.</li><li>افتح الملف ← Share ← Copy link، والصق اللينك في الموقع ودوس «ابعت لـCammio».</li></ol><div class="tiny muted">Cammio بيشوف الفيديو ويوافق، وبعدها بس يوصل للكلاينت.</div>`],
+    ["🎯", `المطلوب ${q} فيديو في اليوم`, html`<div>كل يوم مطلوب منك ${q} فيديو على الريلز اللي باسمك.</div><ul class="steps-ol"><li>🔴 <b>متأخر:</b> لو سلّمت أقل من ${q}، الناقص بيترحّل لبكره، ولما تسلّمه يتحسب متأخر — وعليه خصم ${amt(pen)}. مثال: سلّمت 1 النهارده ← بكره مطلوب 3 (واحد متأخر + ${q} بتوع بكره).</li><li>🟢 <b>بونص:</b> لو سلّمت مطلوبك وزيادة في نفس اليوم، كل فيديو زيادة عليه بونص ${amt(bon)}. مثال: سلّمت ${q + 1} في يوم مفيش عليك فيه متأخر ← بونص واحد.</li></ul><div class="tiny muted">في «شغلي» و«سجلّي» هتلاقي: النهارده كام من كام، وعليك كام من الأيام اللي فاتت.</div>`],
+    ["💰", "حسابك الشهري", html`<div>في «سجلّي» هتلاقي اللي سلّمته ومستحقه دلوقتي (بعد البونص والخصم). ولما Cammio يقفل الشهر بيتسجل تحت في «القبض اللي فات» — كل شهر قبضت كام وفيه كام فيديو، علشان تتابع تطورك.</div>`],
+    ["🤝", "السلفة", html`<div>من يوم <b>10</b> في الشهر تقدر تطلب سلفة لحد <b>50%</b> من المستحق ليك لحد دلوقتي، من «سجلّي» ← سلفة. الطلب بيروح لـCammio يوافق، والمبلغ بيتخصم من قبض آخر الشهر.</div>`],
+    ["🌴", "الإجازات", html`<div>ليك <b>${offs} أيام</b> إجازة في الشهر، تاخدهم متفرقين أو ورا بعض، من «سجلّي» ← الإجازات ← «خد إجازة». يوم الإجازة مش مطلوب فيه فيديوهات ومفيش تأخير. زيادة عن الرصيد بتستنى موافقة Cammio. ولازم تطلبها قبل اليوم — اليوم اللي فات مش بيتطلب.</div>`],
+    ["🔔", "الإشعارات", html`<div>فعّل الإشعارات من الكارت الأصفر فوق، علشان يوصلك أي ريل جديد باسمك أو ملاحظة من الكلاينت على الفون.</div>`],
+  ] : [
+    ["📤", "Delivery is now on Drive", html`<ol class="steps-ol"><li>On the reel tap Deliver → Upload to Drive.</li><li>Name the file by number: <b>21.01</b>, revision <b>21.02</b>.</li><li>Share → Copy link, paste it here and send to Cammio.</li></ol>`],
+    ["🎯", `${q} videos a day`, html`<div>Short of ${q}? The missing one rolls to tomorrow and counts late 🔴 (−${amt(pen)}). More than ${q} with nothing owed? Each extra is a bonus 🟢 (+${amt(bon)}).</div>`],
+    ["💰", "Monthly pay", html`<div>“My record” shows what you’ve earned; past months are listed under Past payouts.</div>`],
+    ["🤝", "Advances", html`<div>From the 10th you can request up to 50% of what you’ve earned so far.</div>`],
+    ["🌴", "Days off", html`<div>${offs} days a month, spread or together. No videos due on a day off.</div>`],
+  ];
+  return html`<${SheetHead} title=${ar ? "📘 الجديد في الموقع" : "📘 What’s new"} /><div class="sb guide">${S.map(([i, h, b]) => html`<div class="gsec"><div class="row"><span class="gi">${i}</span><b class="grow">${h}</b></div>${b}</div>`)}
+    <button class="btn y" onClick=${() => set({ sheet: null })}>${ar ? "تمام، فهمت 👍" : "Got it 👍"}</button></div>`;
+}
 function NotifSheet() {
   return html`<${SheetHead} title=${t("notifs")} /><div class="sb">${db.notifs.length ? db.notifs.map(n => html`<button class=${"nt" + (n.read ? "" : " unread")} onClick=${() => openRef(n.ref)}><span class="dot"></span><span class="grow">${notifText(n)}<small>${ago(n.time)}</small></span>${n.ref ? html`<span class="muted">${ui.lang === "ar" ? "‹" : "›"}</span>` : ""}</button>`) : html`<${Empty} />`}</div>`;
 }
@@ -638,6 +658,7 @@ function AccountSheet() {
     <label>${t("lang")}<div class="opt"><button type="button" class=${ui.lang === "ar" ? "on" : ""} onClick=${() => setLang("ar")}>العربية</button><button type="button" class=${ui.lang === "en" ? "on" : ""} onClick=${() => setLang("en")}>English</button></div></label>
     <button class="btn" onClick=${() => run(async () => { await api.updProfile({ name: f.name.trim() || p.name, title: f.title.trim() }); toast(t("saved")); })}>${t("save")}</button>
     <div class="box"><div class="row"><b class="grow">${t("pushTitle")}</b>${pushState() === "on" ? html`<${Chip} k="k">✓<//>` : pushState() === "off" ? html`<button class="btn y sm" onClick=${() => run(enablePush)}>${t("pushBtn")}</button>` : ""}</div>${pushState() !== "on" && pushState() !== "off" ? html`<div class="tiny muted">${pushState() === "ios" ? t("pushIos") : pushState() === "denied" ? t("pushDenied") : t("pushNo")}</div>` : ""}</div>
+    ${myRole() === "editor" ? html`<button class="btn line" onClick=${() => set({ sheet: { type: "guide" } })}>📘 ${ui.lang === "ar" ? "الدليل" : "Guide"}</button>` : ""}
     ${myRole() !== "client" ? html`<${KrockBox} />` : ""}
     <hr /><label>${t("newPass")}<input type="password" value=${np} onInput=${e => setNp(e.target.value)} placeholder=${t("passShort")} autocomplete="new-password" /></label>
     <button class="btn line" onClick=${() => { if (np.length < 6) return toast(t("passShort")); run(async () => { await api.changePassword(np); setNp(""); toast(t("saved")); }); }}>${t("changePass")}</button>
