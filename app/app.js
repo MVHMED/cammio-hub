@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=13";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=13";
+import { T, EV, TOURS } from "./i18n.js?v=14";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=14";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -18,6 +18,11 @@ const nm = id => (db.profiles[id] && (db.profiles[id].name || db.profiles[id].us
 const P = id => db.projects.find(p => p.id === id);
 const V = id => db.videos.find(v => v.id === id);
 const TK = id => db.tasks.find(x => x.id === id);
+const lnk = u => (/drive\.google/.test(u || "") ? "Drive" : /krock/.test(u || "") ? "Krock" : t("open"));
+const upUrl = pid => ((db.ppriv || {})[pid] || {}).upload_folder || UPLOAD_URL;
+const upLbl = pid => (/drive\.google/.test(upUrl(pid)) ? t("step1d") : t("step1"));
+const driveId = u => { const m = String(u || "").match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([\w-]{10,})/); return m ? m[1] : null; };
+const DrivePreview = ({ link }) => { const id = driveId(link); return id ? html`<div class="dprev"><iframe src=${`https://drive.google.com/file/d/${id}/preview`} allow="autoplay; fullscreen" allowfullscreen></iframe></div>` : null; };
 const projEds = p => (p ? [p.editor, ...db.peds.filter(x => x.project === p.id).map(x => x.editor)].filter((x, i, a) => x && a.indexOf(x) === i) : []);
 const vOwner = v => { if (v.editor) return v.editor; const eds = projEds(P(v.project)); return eds.length === 1 ? eds[0] : null; };
 const isEdOf = (v, ed) => { const p = P(v.project); if (!p || p.status !== "active") return false; return v.editor ? v.editor === ed : projEds(p).includes(ed); };
@@ -288,7 +293,7 @@ function Inbox() {
 
       ${advs.map(x => html`<div class="row-item static"><div class="ri-main" onClick=${() => { set({ x: { ...ui.x, edTab: "money" } }); go("team:" + x.editor); }}><div class="ri-t">${t("advance")} · ${nm(x.editor)} <${Chip} k="y">${money(x.amount)}<//></div><div class="ri-s">${t("dueNow")} ${money(ledger(x.editor).total)} · ${ago(x.created)}</div></div><div class="ri-meta"><button class="btn line sm" onClick=${() => run(() => api.decideAdvance(x.id, "rejected"))}>${t("reject")}</button><button class="btn sm" onClick=${() => run(() => api.decideAdvance(x.id, "paid"))}>${t("advGive")}</button></div></div>`)}
       ${pd.map(d => { const v = V(d.video), p = P(v.project); return html`<div class="row-item static"><div class="ri-main" onClick=${() => set({ panel: { type: "v", id: v.id } })}><div class="ri-t">${vfull(v)} <${Chip} k="y">${vc(V(d.video), d.round)}<//></div><div class="ri-s">${nm(d.author)} → ${nm(p.client)} · ${ago(d.created)}${d.note ? " · “" + d.note + "”" : ""}</div></div>
-        <div class="ri-meta">${quick(html`<${ExtLink} href=${d.link}>Krock<//>`, "")}<button class="btn line sm" onClick=${() => A.holdDeliv(d)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveDeliv(d)}>${t("approveSend")}</button></div></div>`; })}
+        <div class="ri-meta">${quick(html`<${ExtLink} href=${d.link}>${lnk(d.link)}<//>`, "")}<button class="btn line sm" onClick=${() => A.holdDeliv(d)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveDeliv(d)}>${t("approveSend")}</button></div></div>`; })}
       ${sr.map(v => html`<div class="row-item static"><div class="ri-main" onClick=${() => set({ panel: { type: "v", id: v.id } })}><div class="ri-t">${vfull(v)}</div><div class="ri-s">${nm(P(v.project).editor)}: ${ST(v.pub)} → <b>${ST(v.pending.stage)}</b> · ${ago(v.upd)}</div></div>
         <div class="ri-meta"><button class="btn line sm" onClick=${() => A.holdStage(v)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveStage(v)}>${t("approveStage")}</button></div></div>`)}
     </div><//>` : ""}
@@ -461,25 +466,25 @@ function NextStep({ v, p }) {
   const r = myRole(), pd = pendingDeliv(v.id); const [link, setLink] = useState(""), [note, setNote] = useState("");
   const box = (title, body, k) => html`<div class=${"next " + (k || "")}><div class="next-h">${t("pNext")}</div><b>${title}</b>${body}</div>`;
   if (r === "admin") {
-    if (pd) return box(`${t("draftIn")}: ${vc(v, pd.round)}`, html`<div class="tiny muted">${nm(pd.author)} · ${fdt(pd.created)}${pd.note ? " · “" + pd.note + "”" : ""}</div><div class="acts"><${ExtLink} href=${pd.link}>Krock<//><span class="grow"></span><button class="btn line sm" onClick=${() => A.holdDeliv(pd)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveDeliv(pd)}>${t("approveSend")}</button></div>`, "y");
+    if (pd) return box(`${t("draftIn")}: ${vc(v, pd.round)}`, html`<${DrivePreview} link=${pd.link} /><div class="tiny muted">${nm(pd.author)} · ${fdt(pd.created)}${pd.note ? " · “" + pd.note + "”" : ""}</div><div class="acts"><${ExtLink} href=${pd.link}>${lnk(pd.link)}<//><span class="grow"></span><button class="btn line sm" onClick=${() => A.holdDeliv(pd)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveDeliv(pd)}>${t("approveSend")}</button></div>`, "y");
     if (v.pending) return box(`${t("stageReq")}: ${ST(v.pub)} → ${ST(v.pending.stage)}`, html`<div class="acts"><span class="grow"></span><button class="btn line sm" onClick=${() => A.holdStage(v)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveStage(v)}>${t("approveStage")}</button></div>`, "y");
     return box(v.stage === 6 && v.rs === "awaiting" ? t("withClient") : v.rs === "notes" ? t("clientNotesIn") : ST(v.stage), html`<div class="acts"><select class="sm-sel" value=${v.stage} onChange=${e => A.setStage(v, +e.target.value)}>${[0, 1, 2, 3, 4, 5, 6, 7].map(i => html`<option value=${i}>${ST(i)}</option>`)}</select><span class="tiny muted">${t("setStage")}</span><span class="grow"></span>${v.stage < 7 && p.editor ? html`<button class="btn line sm" onClick=${() => A.ping(v)}>${t("askEditor")}</button>` : ""}</div>`);
   }
   if (r === "editor") {
-    if (pd) return box(t("waitingCammio"), html`<div class="tiny muted">${vc(v, pd.round)} · ${fdt(pd.created)}</div><div class="acts"><${ExtLink} href=${pd.link}>Krock<//></div>`);
+    if (pd) return box(t("waitingCammio"), html`<div class="tiny muted">${vc(v, pd.round)} · ${fdt(pd.created)}</div><div class="acts"><${ExtLink} href=${pd.link}>${lnk(pd.link)}<//></div>`);
     if (v.stage === 6 && v.rs === "awaiting") return box(t("withClient"), html`<div class="tiny muted">${vc(v, v.round)}</div>`);
     if (v.stage === 7) return box(ST(7), "");
-    const deliverForm = html`<div class="dform"><div class="row wrap"><a class="btn line sm" href=${UPLOAD_URL} target="_blank" rel="noopener">${t("step1")} ↗</a><span class="tiny muted">${t("nameAs")}</span><code class="ver">${vc(v, (v.round || 0) + 1)}</code></div><label>${t("step2")}</label><input placeholder=${t("linkPh")} value=${link} onInput=${e => setLink(e.target.value)} dir="ltr" /><input placeholder=${t("noteOpt")} value=${note} onInput=${e => setNote(e.target.value)} /><button class="btn" onClick=${() => A.deliver(v, link, note)}>${t("sendToCammio")} · ${vc(v, (v.round || 0) + 1)}</button></div>`;
-    if (v.rs === "notes") return box(t("clientNotesIn"), html`<div class="acts"><${ExtLink} href=${v.link}>Krock<//><span class="grow"></span><button class="btn sm" onClick=${() => A.gotNotes(v)}>${t("gotNotes")}</button></div>`, "y");
+    const deliverForm = html`<div class="dform"><div class="row wrap"><a class="btn line sm" href=${upUrl(v.project)} target="_blank" rel="noopener">${upLbl(v.project)} ↗</a><span class="tiny muted">${t("nameAs")}</span><code class="ver">${vc(v, (v.round || 0) + 1)}</code></div><label>${t("step2")}</label><input placeholder=${t("linkPh")} value=${link} onInput=${e => setLink(e.target.value)} dir="ltr" /><input placeholder=${t("noteOpt")} value=${note} onInput=${e => setNote(e.target.value)} /><button class="btn" onClick=${() => A.deliver(v, link, note)}>${t("sendToCammio")} · ${vc(v, (v.round || 0) + 1)}</button></div>`;
+    if (v.rs === "notes") return box(t("clientNotesIn"), html`<div class="acts"><${ExtLink} href=${v.link}>${lnk(v.link)}<//><span class="grow"></span><button class="btn sm" onClick=${() => A.gotNotes(v)}>${t("gotNotes")}</button></div>`, "y");
     return box(v.pending ? `${t("waitingCammio")}: ${ST(v.pending.stage)}` : v.rs === "revising" ? t("revising") : ST(v.stage), html`
       ${v.rs !== "revising" ? html`<div class="stagepick">${[1, 2, 3, 4, 5].map(i => html`<button disabled=${i <= v.stage} class=${i === v.stage + 1 ? "nextst" : ""} onClick=${() => A.moveStage(v, i)}>${ST(i)}</button>`)}</div>` : ""}
       <details open=${v.stage >= 4 || v.rs === "revising"}><summary>${t("deliverDraft")}</summary>${deliverForm}</details>`);
   }
   // client
-  if (v.pub === 6 && v.rs === "awaiting") { const u = usedRounds(v); return box(`${t("draftReady")} · ${vc(v, v.round)}`, html`<div class="row tiny muted">${t("rounds")} ${[1, 2, 3].map(i => html`<i class=${"rd" + (i <= u ? " on" : "")}></i>`)} ${u}/3</div><div class="acts"><${ExtLink} href=${v.link}>${t("openDraft")}<//><span class="grow"></span><button class="btn line sm" disabled=${u >= 3} onClick=${() => A.reviewNotes(v)}>${t("notesDone")}</button><button class="btn y sm" onClick=${() => A.approveFinal(v)}>${t("approveFinal")}</button></div>${u >= 3 ? html`<div class="tiny muted">${t("noRounds")}</div>` : ""}`, "y"); }
+  if (v.pub === 6 && v.rs === "awaiting") { const u = usedRounds(v); return box(`${t("draftReady")} · ${vc(v, v.round)}`, html`<${DrivePreview} link=${v.link} /><div class="row tiny muted">${t("rounds")} ${[1, 2, 3].map(i => html`<i class=${"rd" + (i <= u ? " on" : "")}></i>`)} ${u}/3</div><div class="acts"><${ExtLink} href=${v.link}>${t("openDraft")}<//><span class="grow"></span><button class="btn line sm" disabled=${u >= 3} onClick=${() => A.reviewNotes(v)}>${t("notesDone")}</button><button class="btn y sm" onClick=${() => A.approveFinal(v)}>${t("approveFinal")}</button></div>${u >= 3 ? html`<div class="tiny muted">${t("noRounds")}</div>` : ""}`, "y"); }
   if (v.rs === "notes") return box(t("notesSentWait"), "");
   if (v.rs === "revising") return box(t("revising"), "");
-  if (v.pub === 7) return box(ST(7), html`<div class="acts"><${ExtLink} href=${v.link}>${t("openDraft")}<//></div>`);
+  if (v.pub === 7) return box(ST(7), html`<${DrivePreview} link=${v.link} /><div class="acts"><${ExtLink} href=${v.link}>${t("openDraft")}<//></div>`);
   return box(`${t("theEditor")}: ${ST(v.pub)}`, html`<div class="acts"><span class="grow"></span><button class="btn line sm" onClick=${() => A.ask(v)}>${t("askEd")}</button></div>`);
 }
 function NotesBlock({ v }) {
@@ -504,7 +509,7 @@ function NotesBlock({ v }) {
 function DelivBlock({ v }) {
   const ds = delivOf(v.id), r = myRole();
   const lbl = d => d.status === "pending" ? (r === "admin" ? t("dPending") : t("dPendingEd")) : d.status === "approved" ? t("dApproved") : d.status === "held" ? t("dHeld") : t("dSuper");
-  return ds.length ? html`<div class="list">${ds.map(d => html`<div class="row-item static"><div class="ri-main"><div class="ri-t">${vc(V(d.video), d.round)}${r !== "client" ? html` <${Chip} k=${d.status === "pending" ? "y" : d.status === "approved" ? "k" : ""}>${lbl(d)}<//>` : ""}</div><div class="ri-s">${r !== "client" ? nm(d.author) + " · " : ""}${fdt(d.created)}${d.note ? " · “" + d.note + "”" : ""}</div></div><div class="ri-meta"><${ExtLink} href=${d.link}>Krock<//>${r === "admin" && d.status === "pending" ? html`<button class="btn sm" onClick=${() => A.approveDeliv(d)}>${t("approveSend")}</button>` : ""}</div></div>`)}</div>` : html`<${Empty} />`;
+  return ds.length ? html`<div class="list">${ds.map(d => html`<div class="row-item static"><div class="ri-main"><div class="ri-t">${vc(V(d.video), d.round)}${r !== "client" ? html` <${Chip} k=${d.status === "pending" ? "y" : d.status === "approved" ? "k" : ""}>${lbl(d)}<//>` : ""}</div><div class="ri-s">${r !== "client" ? nm(d.author) + " · " : ""}${fdt(d.created)}${d.note ? " · “" + d.note + "”" : ""}</div></div><div class="ri-meta"><${ExtLink} href=${d.link}>${lnk(d.link)}<//>${r === "admin" && d.status === "pending" ? html`<button class="btn sm" onClick=${() => A.approveDeliv(d)}>${t("approveSend")}</button>` : ""}</div></div>`)}</div>` : html`<${Empty} />`;
 }
 function Activity({ filter }) { const es = db.events.filter(filter); return es.length ? html`<div class="timeline">${es.map(e => html`<div class="tl"><span class="dot"></span><div class="grow">${evText(e)}<small>${fdt(e.time)}</small></div></div>`)}</div>` : html`<${Empty} />`; }
 function InfoBlock({ p }) {
@@ -540,6 +545,7 @@ function ProjectPanel({ id }) {
       <${InfoBlock} p=${p} />
       ${pending ? html`<div class="next y"><div class="next-h">${t("pNext")}</div><label>${t("assignTo")}</label><div class="row"><select value=${ed} onChange=${e => setEd(e.target.value)}>${editors().map(e => html`<option value=${e}>${nm(e)}</option>`)}</select><button class="btn" disabled=${!ed} onClick=${() => A.assign(p, ed)}>${t("assign")}</button></div></div>` : html`
         <label>${t("title")}</label><div class="row"><input value=${title} onInput=${e => setTitle(e.target.value)} /><button class="btn sm" onClick=${() => run(async () => { await api.updProject(p.id, { title: title.trim() || p.title }); toast(t("saved")); })}>${t("save")}</button></div>
+        <label>${t("uploadFolder")}</label><div class="row"><input dir="ltr" placeholder="https://drive.google.com/drive/folders/…" value=${((db.ppriv || {})[p.id] || {}).upload_folder || ""} onChange=${e => run(async () => { await api.setUploadFolder(p.id, cleanUrl(e.target.value) || ""); toast(t("saved")); })} /></div><div class="tiny muted">${t("uploadFolderHelp")}</div>
         <label>${t("projEditors")}</label><div class="members">${editors().map(e => { const on = projEds(p).includes(e), prim = p.editor === e; return html`<button class=${"mem" + (on ? " on" : "")} onClick=${() => run(async () => { if (prim) { const other = projEds(p).find(x => x !== e); if (!other) throw new Error(t("needOneEditor")); await api.updProject(p.id, { editor: other }); await api.setProjectEditor(p.id, e, false); } else if (!p.editor) { await api.updProject(p.id, { editor: e }); } else await api.setProjectEditor(p.id, e, !on); })}><${Av} id=${e} /> ${nm(e)} <span class="grow"></span><${Chip} k=${on ? "k" : ""}>${on ? "✓" : "+"}<//></button>`; })}</div>`}
       <label>${t("members")}</label>
       <div class="members">${clientsList().map(c => { const own = c === p.client, on = own || db.members.some(m => m.project === p.id && m.client === c); return html`<button class=${"mem" + (on ? " on" : "")} disabled=${own} onClick=${() => run(async () => { if (on) await api.removeMember(p.id, c); else { await api.addMember(p.id, c); await api.log("member_added", { project: p.id, params: { user: c } }); } })}><${Av} id=${c} /> ${nm(c)} <span class="grow"></span><${Chip} k=${on ? "k" : ""}>${own ? t("owner") : on ? "✓" : "+"}<//></button>`; })}</div>
@@ -645,7 +651,7 @@ function DeliverSheet() {
   const label = x => (x.kind === "task" ? `${t("task")}: ${x.title}` : `${vfull(x)} · ${nm(P(x.project).client)}${notesOf(x.id).length ? ` (${t("pNotes")} ${notesOf(x.id).filter(n => n.done).length}/${notesOf(x.id).length})` : ""}`);
   return html`<${SheetHead} title=${t("deliver")} /><div class="sb form">${list.length ? html`
     <label>${t("whichItem")}<select value=${sel} onChange=${e => setSel(e.target.value)}>${list.map(x => html`<option value=${x.id}>${label(x)}</option>`)}</select></label>
-    <a class="btn line" href=${UPLOAD_URL} target="_blank" rel="noopener">${t("step1")} ↗</a>
+    <a class="btn line" href=${cur && cur.kind !== "task" ? upUrl(cur.project) : UPLOAD_URL} target="_blank" rel="noopener">${cur && cur.kind !== "task" ? upLbl(cur.project) : t("step1")} ↗</a>
     ${cur && cur.kind !== "task" ? html`<div class="row"><span class="tiny muted grow">${t("nameAs")}</span><code class="ver">${vc(cur, (cur.round || 0) + 1)}</code></div>` : ""}
     <label>${t("step2")}<input value=${link} onInput=${e => setLink(e.target.value)} placeholder=${t("linkPh")} dir="ltr" /></label>
     ${cur && cur.kind !== "task" ? html`<label>${t("noteOpt")}<input value=${note} onInput=${e => setNote(e.target.value)} /></label>` : html`<label class="row chk"><input type="checkbox" checked=${fin} onChange=${e => setFin(e.target.checked)} /> ${t("finishedTask")}</label>`}
