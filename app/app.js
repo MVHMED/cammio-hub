@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=15";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=15";
+import { T, EV, TOURS } from "./i18n.js?v=16";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=16";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -111,6 +111,24 @@ function ledger(ed) {
     total: Math.max(0, gross + bonus - penalty - advTaken) };
 }
 
+/* ---- drive folders: materials + uploaded versions ---- */
+const pp = pid => (db.ppriv || {})[pid] || {};
+const matFolder = pid => pp(pid).material_folder || pp(pid).upload_folder || "";
+const DL = {};
+async function loadDrive(url, force) { if (!url) return; const c = DL[url]; if (c && (c.busy || (!force && Date.now() - c.t < 90000))) return; DL[url] = { ...(c || { items: [] }), busy: true }; try { const r = await api.driveList(url); DL[url] = { items: r.items || [], err: r.error || null, t: Date.now() }; } catch (e) { DL[url] = { items: (c && c.items) || [], err: "fail", t: Date.now() }; } rerender(); }
+const driveItems = pid => { const u = matFolder(pid); const v = DL[u]; return v ? v.items : []; };
+const stripExt = n => String(n).replace(/\.[a-z0-9]{2,4}$/i, "");
+const verOf = n => { const m = stripExt(n).match(/(?:^|\D)(\d{1,3})\s*[._-]\s*(\d{2})(?!\d)/); return m ? { n: +m[1], r: +m[2] } : null; };
+const numOf = n => { if (verOf(n)) return null; const m = stripExt(n).match(/(?:^|\D)(\d{1,3})(?!\d)/); return m ? +m[1] : null; };
+const matsFor = v => driveItems(v.project).filter(i => numOf(i.name) === v.n);
+const versFor = v => driveItems(v.project).filter(i => { const x = verOf(i.name); return x && x.n === v.n; }).map(i => ({ ...i, r: verOf(i.name).r }));
+function useDrive(pids) { const urls = [...new Set(pids.map(matFolder).filter(Boolean))]; useEffect(() => { urls.forEach(u => loadDrive(u)); }, [urls.join("|")]); }
+function MatBox({ v }) {
+  const r = myRole(); useDrive([v.project]); const ms = matsFor(v), u = matFolder(v.project), st = DL[u];
+  if (r === "client" || !u) return null;
+  return html`<div class="matbox"><div class="row"><b class="grow">📁 ${t("material")} ${vname(v)}</b><button class="ico" title="↻" onClick=${() => loadDrive(u, true)}>↻</button><a class="ext" href=${u} target="_blank" rel="noopener">${t("folder")} ↗</a></div>
+    ${ms.length ? html`<div class="offs">${ms.map(m => html`<a class="matc" href=${m.url} target="_blank" rel="noopener">${m.folder ? "📂" : "🎬"} ${m.name}</a>`)}</div>` : html`<div class="tiny muted">${!st || st.busy && !st.t ? "…" : st.err ? t("driveErr") : tf("noMat", { a: v.n })}</div>`}</div>`;
+}
 /* ================= actions ================= */
 const A = {
   // editor
@@ -191,7 +209,7 @@ function VideoRow({ v, sub }) {
   const subline = sub || (r === "client" ? p.title : r === "editor" ? `${nm(p.client)} · ${p.title}` : `${nm(p.client)} → ${vOwner(v) ? nm(vOwner(v)) : t("noOwner")}`);
   return html`<button class="row-item" onClick=${() => set({ panel: { type: "v", id: v.id } })}>
     <div class="ri-main"><div class="ri-t">${v.isNew && r === "editor" ? html`<${Chip} k="y">${t("newTag")}<//> ` : ""}${r === "client" ? vname(v) : vfull(v)}</div><div class="ri-s">${subline}</div></div>
-    <div class="ri-meta"><${AssignSel} v=${v} />${notesChip(v.id)}${(r !== "client" && isLateV(v)) ? html`<${Chip} k="r">${t("late")}<//>` : ""}${stageChip(v)}<span class="ri-due">${fd(v.due)}</span></div></button>`;
+    <div class="ri-meta"><${AssignSel} v=${v} />${r !== "client" && matsFor(v).length ? html`<${Chip} k="o">📁<//>` : ""}${notesChip(v.id)}${(r !== "client" && isLateV(v)) ? html`<${Chip} k="r">${t("late")}<//>` : ""}${stageChip(v)}<span class="ri-due">${fd(v.due)}</span></div></button>`;
 }
 function TaskRow({ x }) {
   return html`<button class="row-item" onClick=${() => set({ panel: { type: "t", id: x.id } })}>
@@ -238,7 +256,7 @@ function navItems() {
     const inboxN = (db.offs || []).filter(o => o.status === "pending").length + (db.payouts || []).filter(x => x.kind === "advance" && x.status === "requested").length + db.deliveries.filter(d => d.status === "pending").length + db.videos.filter(v => v.pending).length + db.projects.filter(p => p.status === "pending").length;
     return [["inbox", t("inbox"), ico.inbox, inboxN], ["clients", t("clients"), ico.users, 0], ["team", t("team"), ico.film, 0], ["money", t("money"), ico.coin, 0], ["accounts", t("accounts"), ico.key, Object.values(db.profiles).filter(p => p.role === "pending").length]];
   }
-  if (r === "editor") { const mine = myQueue(); return [["queue", t("myWork"), ico.list, mine.filter(x => ["late", "today"].includes(bucket(x))).length], ["record", t("myRecord"), ico.coin, 0]]; }
+  if (r === "editor") { const mine = myQueue(); return [["queue", t("myWork"), ico.list, mine.filter(x => ["late", "today"].includes(bucket(x))).length], ["team", t("team"), ico.users, 0], ["record", t("myRecord"), ico.coin, 0]]; }
   const need = db.videos.filter(v => isMine(P(v.project)) && v.pub === 6 && v.rs === "awaiting").length;
   return [["projects", t("myProjects"), ico.film, need]];
 }
@@ -269,7 +287,7 @@ function Shell() {
 function page() {
   const [r0, arg] = (ui.route || defaultRoute()).split(":"), r = myRole();
   if (r === "admin") return r0 === "clients" ? (arg ? html`<${ClientPage} id=${arg} />` : html`<${ClientsPage} />`) : r0 === "team" ? (arg ? html`<${EditorPage} id=${arg} />` : html`<${TeamPage} />`) : r0 === "money" ? html`<${MoneyPage} />` : r0 === "accounts" ? html`<${AccountsPage} />` : html`<${Inbox} />`;
-  if (r === "editor") return r0 === "record" ? html`<${RecordPage} id=${db.me} />` : html`<${Queue} />`;
+  if (r === "editor") return r0 === "record" ? html`<${RecordPage} id=${db.me} />` : r0 === "team" ? html`<${TeamBoard} />` : html`<${Queue} />`;
   return html`<${ClientHome} />`;
 }
 
@@ -416,7 +434,19 @@ function AccountsPage() {
 /* ================= EDITOR ================= */
 function myQueue() { return [...db.videos.filter(v => isEdOf(v, db.me)), ...db.tasks.filter(x => x.editor === db.me)]; }
 function nextCheck() { let last = +store("hub_chk_" + db.me) || 0; if (!last) { last = Date.now(); store("hub_chk_" + db.me, String(last)); } return Math.max(0, last + 3 * H - Date.now()); }
+function TeamBoard() {
+  const ps = db.projects.filter(p => p.status === "active"); useDrive(ps.map(p => p.id)); const tdy = dayKey(Date.now());
+  const active = v => v.stage < 7 && !(v.stage === 6 && v.rs === "awaiting");
+  return html`<div class="page"><div class="hero"><h1>${t("team")}</h1><p class="muted tiny">${t("teamSub")}</p></div>
+    ${ps.map(p => { const eds = projEds(p), vs = db.videos.filter(v => v.project === p.id).sort((a, b) => a.n - b.n); const free = vs.filter(v => !v.editor && active(v) && eds.length > 1);
+      return html`<${Section} title=${p.title}><div class="cards">${eds.map(e => { const mine = vs.filter(v => vOwner(v) === e && active(v)); const doneToday = vs.filter(v => vOwner(v) === e && v.deliveredAt && dayKey(v.deliveredAt) === tdy).length;
+        return html`<div class="card"><div class="row"><${Av} id=${e} lg /><div class="grow"><b>${nm(e)}${e === db.me ? " (" + t("you") + ")" : ""}${isOff(e, tdy) ? " 🌴" : ""}</b><div class="tiny muted">${t("todayQ")}: ${doneToday} ${t("deliveredN")}</div></div></div>
+          <div class="list">${mine.map(v => html`<button class="row-item" onClick=${() => (isEdOf(v, db.me) ? set({ panel: { type: "v", id: v.id } }) : null)}><div class="ri-main"><div class="ri-t">${vname(v)}${matsFor(v).length ? " 📁" : ""}</div></div><div class="ri-meta">${stageChip(v)}<span class="ri-due">${fd(v.due)}</span></div></button>`)}${!mine.length ? html`<${Empty} text=${t("nothingNow")} />` : ""}</div></div>`; })}</div>
+        ${free.length ? html`<div class="tiny muted" style="margin-top:6px">${t("unassigned")}: ${free.slice(0, 12).map(v => v.n).join("، ")}${free.length > 12 ? "…" : ""}</div>` : ""}<//>`; })}
+    ${!ps.length ? html`<${Empty} />` : ""}</div>`;
+}
 function Queue() {
+  useDrive(db.projects.filter(p => p.status === "active").map(p => p.id));
   const all = myQueue(), groups = ["late", "today", "tomorrow", "later"], showDone = ui.x.showDone;
   return html`<div class="page">
     <${KrockBox} card=${true} />
@@ -457,6 +487,7 @@ function VideoPanel({ id }) {
     <div class="pb">
       <div class="pipe"><${Steps} s=${r === "client" ? v.pub : v.stage} pub=${r === "admin" ? v.pub : null} /><div class="pipe-l"><span>${ST(1)}</span><span>${ST(7)}</span></div>${r === "admin" && v.pub !== v.stage ? html`<div class="tiny muted">${t("editorAt")}: <b>${ST(v.stage)}</b> · ${t("clientSees")}: <b>${ST(v.pub)}</b></div>` : ""}</div>
       ${r === "admin" ? html`<div class="row owner-row"><span class="tiny muted grow">${t("assignee")}</span><${AssignSel} v=${v} force=${true} /></div>` : ""}
+      <${MatBox} v=${v} />
       <${NextStep} v=${v} p=${p} />
       <div class="tabs">${tabs.map(([k, l, n]) => html`<button class=${"tab" + (tab === k ? " on" : "")} onClick=${() => set({ x: { ...ui.x, vTab: k } })}>${l}${n ? html` <span class="muted">${n}</span>` : ""}</button>`)}</div>
       ${tab === "notes" ? html`<${NotesBlock} v=${v} />` : tab === "deliv" ? html`<${DelivBlock} v=${v} />` : tab === "act" ? html`<${Activity} filter=${e => e.video === v.id} />` : html`<${InfoBlock} p=${p} />`}
@@ -475,10 +506,12 @@ function NextStep({ v, p }) {
     if (v.stage === 6 && v.rs === "awaiting") return box(t("withClient"), html`<div class="tiny muted">${vc(v, v.round)}</div>`);
     if (v.stage === 7) return box(ST(7), "");
     const deliverForm = html`<div class="dform"><div class="row wrap"><a class="btn line sm" href=${upUrl(v.project)} target="_blank" rel="noopener">${upLbl(v.project)} ↗</a><span class="tiny muted">${t("nameAs")}</span><code class="ver">${vc(v, (v.round || 0) + 1)}</code></div><label>${t("step2")}</label><input placeholder=${t("linkPh")} value=${link} onInput=${e => setLink(e.target.value)} dir="ltr" /><input placeholder=${t("noteOpt")} value=${note} onInput=${e => setNote(e.target.value)} /><button class="btn" onClick=${() => A.deliver(v, link, note)}>${t("sendToCammio")} · ${vc(v, (v.round || 0) + 1)}</button></div>`;
+    const nextR = (v.round || 0) + 1, found = versFor(v).filter(x => x.r === nextR)[0];
+    const quick = found ? html`<div class="found"><span class="grow">✨ ${tf("foundVer", { a: vc(v, nextR) })}</span><button class="btn y sm" onClick=${() => A.deliver(v, found.url, "")}>${t("sendToCammio")}</button></div>` : "";
     if (v.rs === "notes") return box(t("clientNotesIn"), html`<div class="acts"><${ExtLink} href=${v.link}>${lnk(v.link)}<//><span class="grow"></span><button class="btn sm" onClick=${() => A.gotNotes(v)}>${t("gotNotes")}</button></div>`, "y");
     return box(v.pending ? `${t("waitingCammio")}: ${ST(v.pending.stage)}` : v.rs === "revising" ? t("revising") : ST(v.stage), html`
       ${v.rs !== "revising" ? html`<div class="stagepick">${[1, 2, 3, 4, 5].map(i => html`<button disabled=${i <= v.stage} class=${i === v.stage + 1 ? "nextst" : ""} onClick=${() => A.moveStage(v, i)}>${ST(i)}</button>`)}</div>` : ""}
-      <details open=${v.stage >= 4 || v.rs === "revising"}><summary>${t("deliverDraft")}</summary>${deliverForm}</details>`);
+      ${quick}<details open=${!found && (v.stage >= 4 || v.rs === "revising")}><summary>${t("deliverDraft")}</summary>${deliverForm}</details>`);
   }
   // client
   if (v.pub === 6 && v.rs === "awaiting") { const u = usedRounds(v); return box(`${t("draftReady")} · ${vc(v, v.round)}`, html`<${DrivePreview} link=${v.link} /><div class="row tiny muted">${t("rounds")} ${[1, 2, 3].map(i => html`<i class=${"rd" + (i <= u ? " on" : "")}></i>`)} ${u}/3</div><div class="acts"><${ExtLink} href=${v.link}>${t("openDraft")}<//><span class="grow"></span><button class="btn line sm" disabled=${u >= 3} onClick=${() => A.reviewNotes(v)}>${t("notesDone")}</button><button class="btn y sm" onClick=${() => A.approveFinal(v)}>${t("approveFinal")}</button></div>${u >= 3 ? html`<div class="tiny muted">${t("noRounds")}</div>` : ""}`, "y"); }
@@ -545,7 +578,8 @@ function ProjectPanel({ id }) {
       <${InfoBlock} p=${p} />
       ${pending ? html`<div class="next y"><div class="next-h">${t("pNext")}</div><label>${t("assignTo")}</label><div class="row"><select value=${ed} onChange=${e => setEd(e.target.value)}>${editors().map(e => html`<option value=${e}>${nm(e)}</option>`)}</select><button class="btn" disabled=${!ed} onClick=${() => A.assign(p, ed)}>${t("assign")}</button></div></div>` : html`
         <label>${t("title")}</label><div class="row"><input value=${title} onInput=${e => setTitle(e.target.value)} /><button class="btn sm" onClick=${() => run(async () => { await api.updProject(p.id, { title: title.trim() || p.title }); toast(t("saved")); })}>${t("save")}</button></div>
-        <label>${t("uploadFolder")}</label><div class="row"><input dir="ltr" placeholder="https://drive.google.com/drive/folders/…" value=${((db.ppriv || {})[p.id] || {}).upload_folder || ""} onChange=${e => run(async () => { await api.setUploadFolder(p.id, cleanUrl(e.target.value) || ""); toast(t("saved")); })} /></div><div class="tiny muted">${t("uploadFolderHelp")}</div>
+        <label>${t("uploadFolder")}</label><div class="row"><input dir="ltr" placeholder="https://drive.google.com/drive/folders/…" value=${pp(p.id).upload_folder || ""} onChange=${e => run(async () => { await api.setFolders(p.id, { upload_folder: cleanUrl(e.target.value) || "" }); toast(t("saved")); })} /></div>
+        <label>${t("matFolder")}</label><div class="row"><input dir="ltr" placeholder=${t("sameAsUpload")} value=${pp(p.id).material_folder || ""} onChange=${e => run(async () => { await api.setFolders(p.id, { material_folder: cleanUrl(e.target.value) || "" }); toast(t("saved")); })} /></div><div class="tiny muted">${t("uploadFolderHelp")}</div>
         <label>${t("projEditors")}</label><div class="members">${editors().map(e => { const on = projEds(p).includes(e), prim = p.editor === e; return html`<button class=${"mem" + (on ? " on" : "")} onClick=${() => run(async () => { if (prim) { const other = projEds(p).find(x => x !== e); if (!other) throw new Error(t("needOneEditor")); await api.updProject(p.id, { editor: other }); await api.setProjectEditor(p.id, e, false); } else if (!p.editor) { await api.updProject(p.id, { editor: e }); } else await api.setProjectEditor(p.id, e, !on); })}><${Av} id=${e} /> ${nm(e)} <span class="grow"></span><${Chip} k=${on ? "k" : ""}>${on ? "✓" : "+"}<//></button>`; })}</div>`}
       <label>${t("members")}</label>
       <div class="members">${clientsList().map(c => { const own = c === p.client, on = own || db.members.some(m => m.project === p.id && m.client === c); return html`<button class=${"mem" + (on ? " on" : "")} disabled=${own} onClick=${() => run(async () => { if (on) await api.removeMember(p.id, c); else { await api.addMember(p.id, c); await api.log("member_added", { project: p.id, params: { user: c } }); } })}><${Av} id=${c} /> ${nm(c)} <span class="grow"></span><${Chip} k=${on ? "k" : ""}>${own ? t("owner") : on ? "✓" : "+"}<//></button>`; })}</div>

@@ -135,6 +135,8 @@ const live = {
   async krockLink() { const { data, error } = await sb.rpc("my_krock_link"); if (error) throw error; return data; },
   async krockStatus() { const { data } = await sb.rpc("krock_status"); return data || {}; },
   async savePush(j) { const { error } = await sb.rpc("save_push_sub", { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_ua: navigator.userAgent.slice(0, 200) }); if (error) throw error; },
+  async driveList(url) { const { data, error } = await sb.functions.invoke("drivelist", { body: { url } }); if (error) throw error; return data || { items: [] }; },
+  async setFolders(project, patch) { const cur = db.ppriv[project] || {}; const { error } = await sb.from("project_private").upsert({ project, upload_folder: cur.upload_folder || "", material_folder: cur.material_folder || "", ...patch }); if (error) throw error; await this.loadAll(); },
   async fetchSheet(url, msgs) {
     const { data, error } = await sb.functions.invoke("sheet", { body: { url } });
     if (error) { let code = ""; try { code = (await error.context.json()).error; } catch (_) {} throw new Error(code === "not_public" ? msgs.notPublic : code === "bad_url" ? msgs.bad : msgs.err); }
@@ -238,6 +240,8 @@ const demo = {
   async setSetting(key, value) { this._all.settings[key] = value; this.view(); },
   async setAccount(client, patch) { this._all.accounts[client] = { ...(this._all.accounts[client] || {}), ...patch }; this.view(); },
   async fetchSheet(url, msgs) { throw new Error(msgs.err); },
+  async driveList() { return { items: [{ id: "m19", name: "19.mp4", url: "https://drive.google.com/file/d/m19/view", folder: false }, { id: "m20", name: "ريل 20", url: "https://drive.google.com/drive/folders/m20", folder: true }, { id: "x", name: "02.02.mp4", url: "https://drive.google.com/file/d/x/view" }] }; },
+  async setFolders(project, patch) { const A = this._all; (A.ppriv = A.ppriv || {})[project] = { ...((A.ppriv || {})[project] || { project }), ...patch }; this.view(); },
   async savePush() {},
   async krockLink() { return "demo-token"; },
   async krockStatus() { return {}; },
