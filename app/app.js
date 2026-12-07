@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=16";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=16";
+import { T, EV, TOURS } from "./i18n.js?v=17";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=17";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -74,6 +74,7 @@ function rowsToNotes(rows) {
   rows.slice(hi + 1).forEach(r => { const g = k => (map[k] != null ? r[map[k]] || "" : ""); if (r.filter(Boolean).length < 2) return; let tc = g("tc"); if (!isTc(tc)) tc = r.find(isTc) || ""; const cue = shortCue(g("cue")), vis = g("visual"), asset = g("asset"), sfx = g("sfx"); if (!cue && !vis) return; out.push({ tc, cue, visual: vis + (asset && !vis.includes(asset) ? ` (${asset})` : ""), sfx }); });
   return out;
 }
+const parseReview = txt => String(txt || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => { const m = l.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s*[-–:،,]?\s*(.+)$/); return m ? { tc: m[1], cue: m[2], visual: "", sfx: "" } : { tc: "", cue: l, visual: "", sfx: "" }; });
 const pasteToNotes = txt => rowsToNotes(String(txt || "").split(/\r?\n/).map(l => l.split("\t")));
 
 /* ---- money ---- */
@@ -151,7 +152,7 @@ const A = {
   taskToClient: (x, vid) => run(async () => { const v = V(vid); if (!v || !x.resLink) throw new Error(t("needLink")); const round = (v.round || 0) + 1; await api.addApprovedDelivery(v.id, round, x.resLink, x.editor); await api.updVideo(v.id, { stage: 6, pub: 6, round, link: x.resLink, rs: "awaiting", pending: null }); await api.log("draft_ok", { video: v.id, params: { round } }); if (!tDone(x)) await api.updTask(x.id, { stage: Math.max(1, x.stages.length) }); await api.loadAll(); toast("✓"); }),
   pingTask: x => run(async () => { await api.log("task_ping", { task: x.id }); toast(t("asked")); }),
   // client
-  reviewNotes: v => run(async () => { await api.updVideo(v.id, { rs: "notes" }); await api.log("review_notes", { video: v.id }); toast(t("sent")); }),
+  reviewNotes: (v, text) => run(async () => { const rows = parseReview(text); if (!rows.length) throw new Error(t("writeNotesFirst")); await api.addNotes(v.id, rows); await api.updVideo(v.id, { rs: "notes" }); await api.log("review_notes", { video: v.id, params: { n: rows.length, text: rows[0].cue.slice(0, 80) } }); set({ x: { ...ui.x, rv: null } }); toast(t("sent")); }),
   approveFinal: v => run(async () => { await api.updVideo(v.id, { stage: 7, pub: 7, rs: null }); await api.log("client_approved", { video: v.id }); toast("✓"); }),
   ask: v => run(async () => { await api.log("ask_status", { video: v.id }); toast(t("asked")); }),
   // shared
@@ -316,7 +317,7 @@ function Inbox() {
         <div class="ri-meta"><button class="btn line sm" onClick=${() => A.holdStage(v)}>${t("hold")}</button><button class="btn sm" onClick=${() => A.approveStage(v)}>${t("approveStage")}</button></div></div>`)}
     </div><//>` : ""}
     ${reqs.length ? html`<${Section} title=${t("newRequests")} count=${reqs.length}><${List}>${reqs.map(p => html`<${ReqRow} p=${p} />`)}<//><//>` : ""}
-    ${replies.length || asks.length ? html`<${Section} title=${t("clientReplies")}><${List}>${[...replies.map(v => html`<${VideoRow} v=${v} />`), ...asks.filter(e => e.video && V(e.video)).map(e => html`<button class="row-item" onClick=${() => set({ panel: { type: "v", id: e.video } })}><div class="ri-main"><div class="ri-t">${evText(e)}</div><div class="ri-s">${ago(e.time)}</div></div></button>`)]}<//><//>` : ""}
+    ${replies.length || asks.length ? html`<${Section} title=${t("clientReplies")}><${List}>${[...replies.map(v => { const ns = notesOf(v.id).filter(n => !n.done); return html`<${VideoRow} v=${v} sub=${ns.length ? `${ns.length} ${t("pNotes")}: ${ns.slice(0, 2).map(n => (n.tc ? n.tc + " " : "") + n.cue).join(" · ")}` : t("noNoteText")} />`; }), ...asks.filter(e => e.video && V(e.video)).map(e => html`<button class="row-item" onClick=${() => set({ panel: { type: "v", id: e.video } })}><div class="ri-main"><div class="ri-t">${evText(e)}</div><div class="ri-s">${ago(e.time)}</div></div></button>`)]}<//><//>` : ""}
     ${lateV.length || lateT.length ? html`<${Section} title=${t("lateItems")} count=${lateV.length + lateT.length}><${List}>${[...lateV.map(v => html`<${VideoRow} v=${v} />`), ...lateT.map(x => html`<${TaskRow} x=${x} />`)]}<//><//>` : ""}
     <${Section} title=${t("pActivity")}><div class="list">${db.events.slice(0, 12).map(e => html`<button class="row-item" onClick=${() => openRef(e.video ? "v:" + e.video : e.task ? "t:" + e.task : e.project ? "p:" + e.project : null)}><div class="ri-main"><div class="ri-s" style="color:var(--ink)">${evText(e)}</div></div><span class="ri-due">${ago(e.time)}</span></button>`)}${!db.events.length ? html`<${Empty} />` : ""}</div><//>
   </div>`;
@@ -514,11 +515,17 @@ function NextStep({ v, p }) {
       ${quick}<details open=${!found && (v.stage >= 4 || v.rs === "revising")}><summary>${t("deliverDraft")}</summary>${deliverForm}</details>`);
   }
   // client
-  if (v.pub === 6 && v.rs === "awaiting") { const u = usedRounds(v); return box(`${t("draftReady")} · ${vc(v, v.round)}`, html`<${DrivePreview} link=${v.link} /><div class="row tiny muted">${t("rounds")} ${[1, 2, 3].map(i => html`<i class=${"rd" + (i <= u ? " on" : "")}></i>`)} ${u}/3</div><div class="acts"><${ExtLink} href=${v.link}>${t("openDraft")}<//><span class="grow"></span><button class="btn line sm" disabled=${u >= 3} onClick=${() => A.reviewNotes(v)}>${t("notesDone")}</button><button class="btn y sm" onClick=${() => A.approveFinal(v)}>${t("approveFinal")}</button></div>${u >= 3 ? html`<div class="tiny muted">${t("noRounds")}</div>` : ""}`, "y"); }
+  if (v.pub === 6 && v.rs === "awaiting") { const u = usedRounds(v); return box(`${t("draftReady")} · ${vc(v, v.round)}`, html`<${DrivePreview} link=${v.link} /><div class="row tiny muted">${t("rounds")} ${[1, 2, 3].map(i => html`<i class=${"rd" + (i <= u ? " on" : "")}></i>`)} ${u}/3</div><div class="acts"><${ExtLink} href=${v.link}>${t("openDraft")}<//><span class="grow"></span><button class="btn line sm" disabled=${u >= 3} onClick=${() => set({ x: { ...ui.x, rv: ui.x.rv === v.id ? null : v.id } })}>${t("haveNotes")}</button><button class="btn y sm" onClick=${() => A.approveFinal(v)}>${t("approveFinal")}</button></div>${u >= 3 ? html`<div class="tiny muted">${t("noRounds")}</div>` : ""}${ui.x.rv === v.id ? html`<${ReviewForm} v=${v} />` : ""}`, "y"); }
   if (v.rs === "notes") return box(t("notesSentWait"), "");
   if (v.rs === "revising") return box(t("revising"), "");
   if (v.pub === 7) return box(ST(7), html`<${DrivePreview} link=${v.link} /><div class="acts"><${ExtLink} href=${v.link}>${t("openDraft")}<//></div>`);
   return box(`${t("theEditor")}: ${ST(v.pub)}`, html`<div class="acts"><span class="grow"></span><button class="btn line sm" onClick=${() => A.ask(v)}>${t("askEd")}</button></div>`);
+}
+function ReviewForm({ v }) {
+  const [txt, setTxt] = useState(""); const n = parseReview(txt).length;
+  return html`<div class="rvform"><label class="tiny"><b>${t("rvTitle")}</b></label><div class="tiny muted">${t("rvHelp")}</div>
+    <textarea rows="5" value=${txt} onInput=${e => setTxt(e.target.value)} placeholder=${t("rvPh")} autofocus></textarea>
+    <div class="row"><span class="tiny muted grow">${n ? tf("rvCount", { a: n }) : ""}</span><button class="btn sm" disabled=${!n} onClick=${() => A.reviewNotes(v, txt)}>${t("rvSend")}</button></div></div>`;
 }
 function NotesBlock({ v }) {
   const r = myRole(), ns = notesOf(v.id), canAdd = r !== "editor", canTick = r === "editor";
