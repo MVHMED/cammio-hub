@@ -316,3 +316,4 @@ input:focus,select:focus,textarea:focus{border-color:rgba(0,0,0,.25);box-shadow:
 .matc{font-size:12.5px;padding:4px 9px;border-radius:8px;background:#eef3ff;color:#1d3d8f;text-decoration:none;font-weight:600}
 .found{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:#fff7cc;font-size:13px}
 .rvform{display:flex;flex-direction:column;gap:6px;margin-top:6px;padding-top:8px;border-top:.5px solid var(--line)}
+.grn{color:var(--green)}

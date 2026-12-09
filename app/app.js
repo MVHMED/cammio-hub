@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef, useErrorBoundary } from "../vendor/preact-htm.js";
-import { T, EV, TOURS } from "./i18n.js?v=17";
-import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=17";
+import { T, EV, TOURS } from "./i18n.js?v=18";
+import { db, api, LIVE, onChange, UPLOAD_URL, H, D } from "./data.js?v=18";
 
 /* ================= state ================= */
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (_) { return null; } };
@@ -93,10 +93,11 @@ function ledger(ed) {
   const today = dayKey(Date.now());
   let start = salaries[0] ? nextDay(dayKey(salaries[0].created)) : items[0] ? dayKey(items[0].at) : today;
   if (items[0] && dayKey(items[0].at) < start) start = dayKey(items[0].at);
+  const qs = db.settings.quota_start || ""; let qStart = qs && qs > start ? qs : start;
   const offSet = new Set((db.offs || []).filter(o => o.editor === ed && o.status === "approved").map(o => o.day));
   const byDay = {}; items.forEach(i => { (byDay[dayKey(i.at)] = byDay[dayKey(i.at)] || []).push(i); });
   let backlog = 0, reds = 0, greens = 0, todayDone = 0, guard = 0;
-  for (let d = start; d <= today && guard < 400; d = nextDay(d), guard++) {
+  for (let d = qStart; d <= today && guard < 400; d = nextDay(d), guard++) {
     const list = byDay[d] || [], k = list.length, qd = offSet.has(d) ? 0 : q;
     const payoff = Math.min(backlog, k); backlog -= payoff; reds += payoff;
     list.slice(0, payoff).forEach(i => (i.late = true));
@@ -104,11 +105,12 @@ function ledger(ed) {
     if (rest > qd) { greens += rest - qd; list.slice(payoff + qd).forEach(i => (i.early = true)); }
     if (d === today) todayDone = k; else if (rest < qd) backlog += qd - rest;
   }
-  const gross = items.reduce((a, i) => a + i.price, 0), bonus = greens * bon, penalty = reds * pen;
+  const adjs = (db.adjs || []).filter(x => x.editor === ed && !x.payout);
+  const gross = items.reduce((a, i) => a + i.price, 0), bonus = adjs.filter(x => x.kind === "bonus").reduce((a, x) => a + x.amount, 0), penalty = adjs.filter(x => x.kind === "strike").reduce((a, x) => a + x.amount, 0);
   const advTaken = advances.filter(x => x.status !== "requested").reduce((a, x) => a + x.amount, 0);
   const advPending = advances.filter(x => x.status === "requested").reduce((a, x) => a + x.amount, 0);
   const advMax = Math.max(0, Math.floor(gross * 0.5) - advTaken - advPending);
-  return { items, done: items.length, gross, reds, greens, bonus, penalty, pen, bon, q, backlog, todayDone, todayNeed: (offSet.has(today) ? 0 : q) + backlog, offToday: offSet.has(today), advances, advTaken, advPending, advMax, salaries, start,
+  return { items, adjs, qStart, done: items.length, gross, reds, greens, bonus, penalty, pen, bon, q, backlog, todayDone, todayNeed: (offSet.has(today) ? 0 : q) + backlog, offToday: offSet.has(today), advances, advTaken, advPending, advMax, salaries, start,
     total: Math.max(0, gross + bonus - penalty - advTaken) };
 }
 
@@ -349,7 +351,7 @@ function TeamPage() {
   const eds = editors();
   return html`<div class="page"><div class="hero row"><h1 class="grow">${t("team")}</h1><button class="btn y" onClick=${() => set({ sheet: { type: "task" } })}>+ ${t("newTask")}</button></div>
     <div class="cards">${eds.map(e => { const vs = db.videos.filter(v => isEdOf(v, e)); const ts = db.tasks.filter(x => x.editor === e); const wait = db.deliveries.filter(d => d.status === "pending" && vs.some(v => v.id === d.video)).length + vs.filter(v => v.pending).length; const late = vs.filter(isLateV).length + ts.filter(isLateT).length; const L = ledger(e);
-      return html`<button class="card" onClick=${() => go("team:" + e)}><div class="row"><${Av} id=${e} lg /><div class="grow"><b>${nm(e)}${isOff(e, dayKey(Date.now())) ? " 🌴" : ""}</b><div class="tiny muted">${vs.filter(v => v.stage < 7).length + ts.filter(x => !tDone(x)).length} ${ui.lang === "ar" ? "شغال" : "active"}${late ? html` · <span class="red">${late} ${t("late")}</span>` : ""}</div></div>${wait ? html`<em class="cnt">${wait}</em>` : ""}</div><div class="card-f"><span>${t("dueNow")}: ${money(L.total)}</span><span>🔴 ${L.reds} · 🟢 ${L.greens}</span></div></button>`; })}
+      return html`<button class="card" onClick=${() => go("team:" + e)}><div class="row"><${Av} id=${e} lg /><div class="grow"><b>${nm(e)}${isOff(e, dayKey(Date.now())) ? " 🌴" : ""}</b><div class="tiny muted">${vs.filter(v => v.stage < 7).length + ts.filter(x => !tDone(x)).length} ${ui.lang === "ar" ? "شغال" : "active"}${late ? html` · <span class="red">${late} ${t("late")}</span>` : ""}</div></div>${wait ? html`<em class="cnt">${wait}</em>` : ""}</div><div class="card-f"><span>${t("dueNow")}: ${money(L.total)}</span><span>🔴 ${L.reds} · ${t("strikesBonus")} −${money(L.penalty)} +${money(L.bonus)}</span></div></button>`; })}
     ${!eds.length ? html`<${Empty} />` : ""}</div></div>`;
 }
 function EditorPage({ id }) {
@@ -394,6 +396,17 @@ function OffBox({ id, admin }) {
         <button class="btn sm" disabled=${!sel.length} onClick=${() => run(async () => { const ds = [...sel].sort(); if (admin) { await api.adminOff(id, ds, counts); await api.notifyUser(id, `${t("offByCammio")} ${ds.map(dayLbl).join("، ")} 🌴`); } else { const r = await api.requestOff(ds); toast(r && r.pending ? tf("offPendingT", { a: r.pending }) : t("offOk")); } setSel([]); setOpen(false); })}>${admin ? t("makeOff") : t("askOff")}</button></div>` : ""}
   </div>`;
 }
+function AdjList({ adjs, admin }) {
+  return html`<div class="list">${adjs.map(x => html`<div class="row-item static"><div class="ri-main"><div class="ri-t">${x.kind === "bonus" ? "🟢 " + t("bonusL") : "🔴 " + t("strikeL")} ${money(x.amount)}</div><div class="ri-s">${fd(x.created)}${x.reason ? " · " + x.reason : ""}</div></div>${admin ? html`<div class="ri-meta"><button class="btn line sm" onClick=${() => run(() => api.delAdj(x.id))}>✕</button></div>` : ""}</div>`)}</div>`;
+}
+function AdjBox({ id, L }) {
+  const [kind, setKind] = useState(null), [amt, setAmt] = useState(""), [why, setWhy] = useState("");
+  const open = k => { setKind(kind === k ? null : k); setAmt(String((k === "bonus" ? +db.settings.early_bonus : +db.settings.late_penalty) || "")); setWhy(""); };
+  return html`<div class="box"><div class="row wrap"><b class="grow">${t("adjTitle")}</b><button class="btn line sm" onClick=${() => open("strike")}>🔴 ${t("addStrike")}</button><button class="btn line sm" onClick=${() => open("bonus")}>🟢 ${t("addBonus")}</button></div>
+    <div class="tiny muted">${tf("autoInfo", { a: L.reds, b: L.greens, c: fd(new Date(L.qStart + "T12:00:00").getTime()) })}</div>
+    ${kind ? html`<div class="row wrap"><input type="number" min="1" placeholder=${t("amount")} value=${amt} onInput=${e => setAmt(e.target.value)} style="width:120px" /><input placeholder=${t("reasonOpt")} value=${why} onInput=${e => setWhy(e.target.value)} class="grow" /><button class="btn sm" disabled=${!(+amt > 0)} onClick=${() => run(async () => { await api.addAdj(id, kind, +amt, why.trim()); setKind(null); toast("✓"); })}>${kind === "bonus" ? t("addBonus") : t("addStrike")}</button></div>` : ""}
+    ${L.adjs.length ? html`<${AdjList} adjs=${L.adjs} admin=${true} />` : ""}</div>`;
+}
 function RecordPage({ id, admin }) {
   const L = ledger(id), r = db.rates[id] || {}, mine = !admin;
   const [amt, setAmt] = useState(""), [label, setLabel] = useState(ym(Date.now())), [arm, setArm] = useState(false), [showH, setShowH] = useState(null);
@@ -401,14 +414,15 @@ function RecordPage({ id, admin }) {
   const settle = () => { if (!arm) { setArm(true); setTimeout(() => setArm(false), 5000); return; } setArm(false); run(async () => { await api.settle(id, label, L.items.map(i => i.v.id), L.gross, L.bonus, L.penalty, { reds: L.reds, greens: L.greens, start: L.start }); toast(t("settled")); }); };
   return html`<div class=${admin ? "page-in" : "page"}>${admin ? "" : html`<div class="hero"><h1>${t("myRecord")}</h1></div>`}
     <div class="sec-h"><b>${t("openPeriod")}</b><span class="tiny muted">${t("since")} ${fd(new Date(L.start + "T12:00:00").getTime())}</span></div>
-    <div class="stats"><div class="st"><b>${L.done}</b><span>${t("deliveredN")}</span></div><div class="st"><b>${money(L.gross)}</b><span>${t("earned")}</span></div><div class="st"><b><span class="red">🔴 ${L.reds}</span> · <span>🟢 ${L.greens}</span></b><span>${L.penalty ? "−" + money(L.penalty) : ""}${L.penalty && L.bonus ? " · " : ""}${L.bonus ? "+" + money(L.bonus) : ""}${!L.penalty && !L.bonus ? t("marks") : ""}</span></div><div class="st hl"><b>${money(L.total)}</b><span>${t("dueNow")}${L.advTaken ? " · " + t("afterAdv") + " " + money(L.advTaken) : ""}</span></div></div>
+    <div class="stats"><div class="st"><b>${L.done}</b><span>${t("deliveredN")}</span></div><div class="st"><b>${money(L.gross)}</b><span>${t("earned")}</span></div><div class="st"><b><span class="red">−${money(L.penalty)}</span> · <span class="grn">+${money(L.bonus)}</span></b><span>${t("strikesBonus")}</span></div><div class="st hl"><b>${money(L.total)}</b><span>${t("dueNow")}${L.advTaken ? " · " + t("afterAdv") + " " + money(L.advTaken) : ""}</span></div></div>
     <div class="quota ${L.backlog ? "warn" : ""}"><b>${t("todayQ")}: ${L.todayDone} / ${L.todayNeed}</b><span class="tiny muted">${tf("quotaRule", { a: L.q })}${L.backlog ? " · " + tf("backlogTxt", { a: L.backlog }) : ""}${L.offToday ? " · 🌴 " + t("offTodayL") : ""}</span></div>
+    ${admin ? html`<${AdjBox} id=${id} L=${L} />` : L.adjs.length ? html`<${AdjList} adjs=${L.adjs} />` : ""}
     <${OffBox} id=${id} admin=${admin} />
     ${mine ? html`<div class="box"><div class="row"><b class="grow">${t("advance")}</b>${L.advPending ? html`<${Chip} k="y">${t("advPendingL")} ${money(L.advPending)}<//>` : ""}</div>
       ${canAdv ? html`<div class="tiny muted">${tf("advRule", { a: money(L.advMax) })}</div><div class="row"><input type="number" min="1" max=${L.advMax} placeholder=${String(L.advMax)} value=${amt} onInput=${e => setAmt(e.target.value)} /><button class="btn sm" disabled=${!(+amt > 0 && +amt <= L.advMax)} onClick=${() => run(async () => { await api.requestAdvance(+amt); setAmt(""); toast(t("sent")); })}>${t("askAdv")}</button></div>` : html`<div class="tiny muted">${t("advLocked")}</div>`}</div>` : ""}
     ${admin && L.items.length ? html`<div class="box"><div class="row"><b class="grow">${t("settleT")}</b></div><div class="row"><label class="tiny muted">${t("forMonth")}</label><input type="month" value=${label} onInput=${e => setLabel(e.target.value)} style="width:auto" /><span class="grow"></span><button class="btn ${arm ? "" : "y"} sm" onClick=${settle}>${arm ? tf("settleSure", { a: money(L.total) }) : t("settleBtn")}</button></div></div>` : ""}
     ${admin && L.advances.filter(x => x.status === "requested").length ? html`<div class="list">${L.advances.filter(x => x.status === "requested").map(x => html`<div class="row-item static"><div class="ri-main"><div class="ri-t">${t("advance")} ${money(x.amount)}</div><div class="ri-s">${fdt(x.created)}${x.note ? " · " + x.note : ""}</div></div><div class="ri-meta"><button class="btn line sm" onClick=${() => run(() => api.decideAdvance(x.id, "rejected"))}>${t("reject")}</button><button class="btn sm" onClick=${() => run(() => api.decideAdvance(x.id, "paid"))}>${t("advGive")}</button></div></div>`)}</div>` : ""}
-    <div class="list">${L.items.map(i => html`<div class="row-item static" onClick=${() => set({ panel: { type: "v", id: i.v.id } })}><div class="ri-main"><div class="ri-t row"><span class="dot" style=${{ background: i.late ? "var(--red)" : i.early ? "var(--green)" : "var(--line)" }}></span>${vfull(i.v)}</div><div class="ri-s">${fdt(i.at)}${i.late ? " · " + t("late") : i.early ? " · " + t("bonusL") : ""}</div></div>
+    <div class="list">${L.items.map(i => html`<div class="row-item static" onClick=${() => set({ panel: { type: "v", id: i.v.id } })}><div class="ri-main"><div class="ri-t row"><span class="dot" style=${{ background: admin && i.late ? "var(--red)" : admin && i.early ? "var(--green)" : "var(--line)" }}></span>${vfull(i.v)}</div><div class="ri-s">${fdt(i.at)}${admin && i.late ? " · " + t("late") : admin && i.early ? " · " + t("extraL") : ""}</div></div>
       <div class="ri-meta" onClick=${e => e.stopPropagation()}>${admin ? html`<input class="price" type="number" min="0" placeholder=${(r[P(i.v.project).type]) || 0} value=${i.v.price ?? ""} onChange=${e => run(async () => { await api.updVideo(i.v.id, { price: e.target.value === "" ? null : Math.max(0, +e.target.value) }); toast(t("saved")); })} />` : html`<${Chip} k="k">${money(i.price)}<//>`}</div></div>`)}${!L.items.length ? html`<${Empty} />` : ""}</div>
     ${L.advances.length ? html`<${Section} title=${t("advances")}><div class="list">${L.advances.map(x => html`<div class="row-item static"><div class="ri-main"><div class="ri-t">${money(x.amount)}</div><div class="ri-s">${fdt(x.created)}</div></div><div class="ri-meta"><${Chip} k=${x.status === "requested" ? "y" : "k"}>${x.status === "requested" ? t("advPendingL") : t("advTakenL")}<//></div></div>`)}</div><//>` : ""}
     <${Section} title=${t("history")}><div class="list">${L.salaries.map(x => { const d = x.details || {}; return html`<button class="row-item" onClick=${() => setShowH(showH === x.id ? null : x.id)}><div class="ri-main"><div class="ri-t">${monthLabel(x.label)}</div><div class="ri-s">${d.videos || 0} ${t("deliveredN")} · ${fd(x.created)}${showH === x.id ? html`<br />${t("earned")} ${money(d.gross)}${d.bonus ? " · +" + money(d.bonus) : ""}${d.penalty ? " · −" + money(d.penalty) : ""}${d.advances ? " · " + t("advances") + " −" + money(d.advances) : ""}${x.note ? " · " + x.note : ""}` : ""}</div></div><div class="ri-meta"><${Chip} k="k">${money(x.amount)}<//></div></button>`; })}${!L.salaries.length ? html`<${Empty} />` : ""}</div><//>
@@ -605,8 +619,8 @@ function GuideSheet() {
   const amt = (v) => (v > 0 ? money(v) : ar ? "مبلغ بيحدده Cammio" : "an amount Cammio sets");
   const S = ar ? [
     ["📤", "التسليم بقى على الدرايف", html`<ol class="steps-ol"><li>من الريل دوس «سلّم» ← «ارفع على الدرايف» — هيفتحلك فولدر المشروع.</li><li>ارفع الفيديو وسمّيه برقمه: ريل 21 أول نسخة <b>21.01</b>، ولو فيه تعديل <b>21.02</b>.</li><li>افتح الملف ← Share ← Copy link، والصق اللينك في الموقع ودوس «ابعت لـCammio».</li></ol><div class="tiny muted">Cammio بيشوف الفيديو ويوافق، وبعدها بس يوصل للكلاينت.</div>`],
-    ["🎯", `المطلوب ${q} فيديو في اليوم`, html`<div>كل يوم مطلوب منك ${q} فيديو على الريلز اللي باسمك.</div><ul class="steps-ol"><li>🔴 <b>متأخر:</b> لو سلّمت أقل من ${q}، الناقص بيترحّل لبكره، ولما تسلّمه يتحسب متأخر — وعليه خصم ${amt(pen)}. مثال: سلّمت 1 النهارده ← بكره مطلوب 3 (واحد متأخر + ${q} بتوع بكره).</li><li>🟢 <b>بونص:</b> لو سلّمت مطلوبك وزيادة في نفس اليوم، كل فيديو زيادة عليه بونص ${amt(bon)}. مثال: سلّمت ${q + 1} في يوم مفيش عليك فيه متأخر ← بونص واحد.</li></ul><div class="tiny muted">في «شغلي» و«سجلّي» هتلاقي: النهارده كام من كام، وعليك كام من الأيام اللي فاتت.</div>`],
-    ["💰", "حسابك الشهري", html`<div>في «سجلّي» هتلاقي اللي سلّمته ومستحقه دلوقتي (بعد البونص والخصم). ولما Cammio يقفل الشهر بيتسجل تحت في «القبض اللي فات» — كل شهر قبضت كام وفيه كام فيديو، علشان تتابع تطورك.</div>`],
+    ["🎯", `المطلوب ${q} فيديو في اليوم`, html`<div>كل يوم مطلوب منك ${q} فيديو على الريلز اللي باسمك.</div><ul class="steps-ol"><li>🔴 <b>متأخر:</b> لو سلّمت أقل من ${q}، الناقص بيترحّل لبكره، ولما تسلّمه يتحسب متأخر، وCammio شايف ده وممكن يسجّل عليه خصم. مثال: سلّمت 1 النهارده ← بكره مطلوب 3 (واحد متأخر + ${q} بتوع بكره).</li><li>🟢 <b>بونص:</b> لو سلّمت مطلوبك وزيادة في نفس اليوم، Cammio بيشوفه وممكن يديك عليه بونص. مثال: سلّمت ${q + 1} في يوم مفيش عليك فيه متأخر ← بونص واحد.</li></ul><div class="tiny muted">في «شغلي» و«سجلّي» هتلاقي: النهارده كام من كام، وعليك كام من الأيام اللي فاتت.</div>`],
+    ["💰", "حسابك الشهري", html`<div>في «سجلّي» هتلاقي اللي سلّمته ومستحقه دلوقتي، وأي خصم أو بونص Cammio سجّله عليك بسببه. ولما Cammio يقفل الشهر بيتسجل تحت في «القبض اللي فات» — كل شهر قبضت كام وفيه كام فيديو، علشان تتابع تطورك.</div>`],
     ["🤝", "السلفة", html`<div>من يوم <b>10</b> في الشهر تقدر تطلب سلفة لحد <b>50%</b> من المستحق ليك لحد دلوقتي، من «سجلّي» ← سلفة. الطلب بيروح لـCammio يوافق، والمبلغ بيتخصم من قبض آخر الشهر.</div>`],
     ["🌴", "الإجازات", html`<div>ليك <b>${offs} أيام</b> إجازة في الشهر، تاخدهم متفرقين أو ورا بعض، من «سجلّي» ← الإجازات ← «خد إجازة». يوم الإجازة مش مطلوب فيه فيديوهات ومفيش تأخير. زيادة عن الرصيد بتستنى موافقة Cammio. ولازم تطلبها قبل اليوم — اليوم اللي فات مش بيتطلب.</div>`],
     ["🔔", "الإشعارات", html`<div>فعّل الإشعارات من الكارت الأصفر فوق، علشان يوصلك أي ريل جديد باسمك أو ملاحظة من الكلاينت على الفون.</div>`],

@@ -5,7 +5,7 @@ export const UPLOAD_URL = CFG.UPLOAD_URL || "https://platform.krock.io/dashboard
 const H = 36e5, D = 24 * H;
 
 export const db = {
-  me: null, profiles: {}, projects: [], members: [], peds: [], payouts: [], offs: [], ppriv: {}, videos: [], deliveries: [], notes: [], tasks: [],
+  me: null, profiles: {}, projects: [], members: [], peds: [], payouts: [], offs: [], ppriv: {}, adjs: [], videos: [], deliveries: [], notes: [], tasks: [],
   events: [], notifs: [], rates: {}, settings: { late_allowance: "3", late_penalty: "0", early_hours: "24", currency: "EGP" },
   accounts: {}, creds: {},
 };
@@ -54,7 +54,7 @@ const live = {
   async loadAll() {
     const me = db.me, admin = db.profiles[me] && db.profiles[me].role === "admin";
     const q = (t, f) => (f ? f(sb.from(t).select("*")) : sb.from(t).select("*"));
-    const [pr, pj, mb, vd, dl, nt, tk, ev, no, rt, st, ac, cr, pe, po, of, pp] = await Promise.all([
+    const [pr, pj, mb, vd, dl, nt, tk, ev, no, rt, st, ac, cr, pe, po, of, pp, aj] = await Promise.all([
       q("profiles"), q("projects"), q("project_members"), q("videos"), q("deliveries"), q("video_notes"), q("tasks"),
       q("events", x => x.order("created_at", { ascending: false }).limit(400)),
       q("notifs", x => x.eq("user_id", me).order("created_at", { ascending: false }).limit(80)),
@@ -65,9 +65,10 @@ const live = {
       q("payouts", x => x.order("created_at", { ascending: false })),
       q("days_off", x => x.order("day")),
       q("project_private"),
+      q("adjustments", x => x.order("created_at", { ascending: false })),
     ]);
     db.profiles = {}; (pr.data || []).forEach(p => (db.profiles[p.id] = p));
-    db.projects = (pj.data || []).map(mapP); db.members = mb.data || []; db.peds = pe.data || []; db.payouts = (po.data || []).map(mapPo); db.ppriv = Object.fromEntries((pp.data || []).map(r => [r.project, r])); db.offs = (of.data || []).map(r => ({ id: r.id, editor: r.editor, day: r.day, status: r.status, counts: r.counts, byAdmin: r.by_admin, note: r.note || "" })); db.videos = (vd.data || []).map(mapV);
+    db.projects = (pj.data || []).map(mapP); db.members = mb.data || []; db.peds = pe.data || []; db.payouts = (po.data || []).map(mapPo); db.adjs = (aj.data || []).map(r => ({ id: r.id, editor: r.editor, kind: r.kind, amount: +r.amount || 0, reason: r.reason || "", video: r.video, payout: r.payout, created: ts(r.created_at) })); db.ppriv = Object.fromEntries((pp.data || []).map(r => [r.project, r])); db.offs = (of.data || []).map(r => ({ id: r.id, editor: r.editor, day: r.day, status: r.status, counts: r.counts, byAdmin: r.by_admin, note: r.note || "" })); db.videos = (vd.data || []).map(mapV);
     db.deliveries = (dl.data || []).map(mapD); db.notes = (nt.data || []).map(mapN); db.tasks = (tk.data || []).map(mapT);
     db.events = (ev.data || []).map(mapE); db.notifs = (no.data || []).map(mapNo);
     db.rates = {}; (rt.data || []).forEach(r => ((db.rates[r.editor] = db.rates[r.editor] || {})[r.type] = +r.price));
@@ -80,7 +81,7 @@ const live = {
     if (chan) sb.removeChannel(chan);
     const kick = () => { clearTimeout(reloadT); reloadT = setTimeout(() => this.loadAll(), 300); };
     chan = sb.channel("hub2");
-    ["projects", "project_members", "project_editors", "payouts", "days_off", "videos", "deliveries", "video_notes", "tasks", "events", "profiles", "editor_rates", "settings", "client_accounts"]
+    ["projects", "project_members", "project_editors", "payouts", "days_off", "adjustments", "videos", "deliveries", "video_notes", "tasks", "events", "profiles", "editor_rates", "settings", "client_accounts"]
       .forEach(t => chan.on("postgres_changes", { event: "*", schema: "public", table: t }, kick));
     chan.on("postgres_changes", { event: "INSERT", schema: "public", table: "notifs", filter: `user_id=eq.${db.me}` }, () => { kick(); setTimeout(() => window.dispatchEvent(new Event("hub:notif")), 900); });
     chan.subscribe();
@@ -135,6 +136,8 @@ const live = {
   async krockLink() { const { data, error } = await sb.rpc("my_krock_link"); if (error) throw error; return data; },
   async krockStatus() { const { data } = await sb.rpc("krock_status"); return data || {}; },
   async savePush(j) { const { error } = await sb.rpc("save_push_sub", { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_ua: navigator.userAgent.slice(0, 200) }); if (error) throw error; },
+  async addAdj(editor, kind, amount, reason) { const { error } = await sb.from("adjustments").insert({ editor, kind, amount, reason }); if (error) throw error; await sb.from("notifs").insert({ user_id: editor, ar: (kind === "bonus" ? "🟢 بونص " : "🔴 خصم ") + amount + (reason ? " — " + reason : ""), en: kind + " " + amount, ref: null }); await this.loadAll(); },
+  async delAdj(id) { const { error } = await sb.from("adjustments").delete().eq("id", id); if (error) throw error; await this.loadAll(); },
   async driveList(url) { const { data, error } = await sb.functions.invoke("drivelist", { body: { url } }); if (error) throw error; return data || { items: [] }; },
   async setFolders(project, patch) { const cur = db.ppriv[project] || {}; const { error } = await sb.from("project_private").upsert({ project, upload_folder: cur.upload_folder || "", material_folder: cur.material_folder || "", ...patch }); if (error) throw error; await this.loadAll(); },
   async fetchSheet(url, msgs) {
@@ -146,7 +149,7 @@ const live = {
 
 // ======================= DEMO =======================
 const pw = {}; let uid = 1; const nid = p => p + (uid++).toString(36) + Math.random().toString(36).slice(2, 6);
-function reset() { Object.assign(db, { me: null, profiles: {}, projects: [], members: [], peds: [], payouts: [], offs: [], ppriv: {}, videos: [], deliveries: [], notes: [], tasks: [], events: [], notifs: [], rates: {}, accounts: {}, creds: {} }); }
+function reset() { Object.assign(db, { me: null, profiles: {}, projects: [], members: [], peds: [], payouts: [], offs: [], ppriv: {}, adjs: [], videos: [], deliveries: [], notes: [], tasks: [], events: [], notifs: [], rates: {}, accounts: {}, creds: {} }); }
 const nbox = {};
 function demoNotify(kind, o, actorId) {
   const me = actorId, r = db.profiles[me].role, admins = Object.values(db.profiles).filter(p => p.role === "admin").map(p => p.id);
@@ -192,7 +195,7 @@ const demo = {
     db.notes = A.notes.filter(n => db.videos.some(v => v.id === n.video));
     db.tasks = A.tasks.filter(x => r === "admin" || x.editor === me);
     db.events = A.events.filter(e => r === "admin" || e.actor === me || (r === "editor" && (myP.includes(e.project) || db.tasks.some(x => x.id === e.task))) || (e.vis === "client" && myP.includes(e.project)));
-    db.ppriv = r === "client" ? {} : (A.ppriv || {}); db.offs = r === "admin" ? (A.offs || []) : (A.offs || []).filter(o => o.editor === me); db.payouts = r === "admin" ? (A.payouts || []) : r === "editor" ? (A.payouts || []).filter(x => x.editor === me) : []; db.rates = r === "client" ? {} : A.rates; db.settings = A.settings; db.accounts = r === "admin" ? A.accounts : {}; db.creds = r === "admin" ? A.creds : {};
+    db.adjs = r === "admin" ? (A.adjs || []) : (A.adjs || []).filter(x => x.editor === me); db.ppriv = r === "client" ? {} : (A.ppriv || {}); db.offs = r === "admin" ? (A.offs || []) : (A.offs || []).filter(o => o.editor === me); db.payouts = r === "admin" ? (A.payouts || []) : r === "editor" ? (A.payouts || []).filter(x => x.editor === me) : []; db.rates = r === "client" ? {} : A.rates; db.settings = A.settings; db.accounts = r === "admin" ? A.accounts : {}; db.creds = r === "admin" ? A.creds : {};
     db.notifs = nbox[me] || (nbox[me] = []); emit();
   },
   async logout() { db.me = null; emit(); },
@@ -240,6 +243,8 @@ const demo = {
   async setSetting(key, value) { this._all.settings[key] = value; this.view(); },
   async setAccount(client, patch) { this._all.accounts[client] = { ...(this._all.accounts[client] || {}), ...patch }; this.view(); },
   async fetchSheet(url, msgs) { throw new Error(msgs.err); },
+  async addAdj(editor, kind, amount, reason) { const A = this._all; (A.adjs = A.adjs || []).unshift({ id: nid("aj"), editor, kind, amount, reason, payout: null, created: Date.now() }); this.view(); },
+  async delAdj(id) { const A = this._all; A.adjs = (A.adjs || []).filter(x => x.id !== id); this.view(); },
   async driveList() { return { items: [{ id: "m19", name: "19.mp4", url: "https://drive.google.com/file/d/m19/view", folder: false }, { id: "m20", name: "ريل 20", url: "https://drive.google.com/drive/folders/m20", folder: true }, { id: "x", name: "02.02.mp4", url: "https://drive.google.com/file/d/x/view" }] }; },
   async setFolders(project, patch) { const A = this._all; (A.ppriv = A.ppriv || {})[project] = { ...((A.ppriv || {})[project] || { project }), ...patch }; this.view(); },
   async savePush() {},
